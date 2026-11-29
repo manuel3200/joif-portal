@@ -17,10 +17,14 @@ services:
       - NODE_ENV=production
       - PORT=3000
       - DATA_PATH=/app/data/portal.sqlite
-      # Cambiar por contraseñas seguras para tu producción:
-      - ADMIN_PASSWORD=Admin12345!
-      - JWT_SECRET=joif_central_jwt_secret_arm_2026_super_secure
-      - CAPTCHA_SECRET=joif_antibot_math_cache_secret_2026
+      - TRUST_PROXY=${TRUST_PROXY:-true}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD}
+      - JWT_SECRET=${JWT_SECRET:-}
+      - CAPTCHA_SECRET=${CAPTCHA_SECRET:-}
+      - AUSPEX_API_URL=${AUSPEX_API_URL:-https://sync.joif.net}
+      - AUSPEX_STANDBY_URL=${AUSPEX_STANDBY_URL:-https://sync-stb.joif.net}
+      - AUSPEX_ADMIN_SECRET=${AUSPEX_ADMIN_SECRET:-}
+      - CHYTAPAY_WEBHOOK_SECRET=${CHYTAPAY_WEBHOOK_SECRET:-}
     volumes:
       - portal_data:/app/data
     healthcheck:
