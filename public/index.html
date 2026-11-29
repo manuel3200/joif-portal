@@ -110,6 +110,18 @@
         ::-webkit-scrollbar-thumb:hover {
             background: #334155;
         }
+        .traffic-glow-green {
+            box-shadow: 0 0 40px -12px rgba(16, 185, 129, 0.35);
+            border-color: rgba(16, 185, 129, 0.45);
+        }
+        .traffic-glow-yellow {
+            box-shadow: 0 0 40px -12px rgba(245, 158, 11, 0.35);
+            border-color: rgba(245, 158, 11, 0.45);
+        }
+        .traffic-glow-red {
+            box-shadow: 0 0 40px -12px rgba(244, 63, 94, 0.35);
+            border-color: rgba(244, 63, 94, 0.45);
+        }
     </style>
 </head>
 <body class="min-h-screen flex flex-col antialiased selection:bg-emerald-500 selection:text-white">
@@ -231,27 +243,53 @@
                 </div>
 
                 <!-- Navigation Links -->
-                <div class="p-4 space-y-6">
+                <div class="p-4 space-y-5">
                     <div>
-                        <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider px-3 block mb-2">TIENDA & CLÚSTER</span>
+                        <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider px-3 block mb-2">AUSPEX SYNC (CLÚSTER)</span>
                         <nav class="space-y-1">
-                            <button onclick="switchAdminTab('servers')" id="navTabServers" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-white bg-slate-800/80 border border-slate-700/60 transition">
+                            <button onclick="switchAdminTab('auspexOverview')" id="navTabAuspexOverview" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-white bg-slate-800/80 border border-slate-700/60 transition">
+                                <i class="fa-solid fa-gauge-high text-emerald-400 w-4 text-center"></i>
+                                <span>Dashboard & Semáforo</span>
+                            </button>
+                            <button onclick="switchAdminTab('auspexFleet')" id="navTabAuspexFleet" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-900 transition">
+                                <i class="fa-solid fa-network-wired text-cyan-400 w-4 text-center"></i>
+                                <span>Flota VPS (Auspex)</span>
+                            </button>
+                            <button onclick="switchAdminTab('auspexUsers')" id="navTabAuspexUsers" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-900 transition">
+                                <i class="fa-solid fa-crown text-amber-400 w-4 text-center"></i>
+                                <span>Usuarios VIP & HWID</span>
+                            </button>
+                            <button onclick="switchAdminTab('auspexSettings')" id="navTabAuspexSettings" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-900 transition">
+                                <i class="fa-solid fa-toggle-on text-violet-400 w-4 text-center"></i>
+                                <span>Switches en Caliente</span>
+                            </button>
+                        </nav>
+                    </div>
+
+                    <div>
+                        <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider px-3 block mb-2">COMERCIAL & PAGOS</span>
+                        <nav class="space-y-1">
+                            <button onclick="switchAdminTab('resellerPlans')" id="navTabResellerPlans" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-900 transition">
+                                <i class="fa-solid fa-tags text-emerald-400 w-4 text-center"></i>
+                                <span>Planes & ChytaPay</span>
+                            </button>
+                            <button onclick="switchAdminTab('api')" id="navTabApi" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-900 transition">
+                                <i class="fa-solid fa-code text-cyan-400 w-4 text-center"></i>
+                                <span>API JOIF Reseller</span>
+                            </button>
+                        </nav>
+                    </div>
+
+                    <div>
+                        <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider px-3 block mb-2">PORTAL EDGE & CUENTAS</span>
+                        <nav class="space-y-1">
+                            <button onclick="switchAdminTab('servers')" id="navTabServers" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-900 transition">
                                 <i class="fa-solid fa-server text-emerald-400 w-4 text-center"></i>
                                 <span>Inicio y Servidores</span>
                             </button>
                             <button onclick="switchAdminTab('accounts')" id="navTabAccounts" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-900 transition">
                                 <i class="fa-solid fa-users text-blue-400 w-4 text-center"></i>
                                 <span>Cuentas Creadas</span>
-                            </button>
-                        </nav>
-                    </div>
-
-                    <div>
-                        <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider px-3 block mb-2">INTEGRACIONES</span>
-                        <nav class="space-y-1">
-                            <button onclick="switchAdminTab('api')" id="navTabApi" class="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-900 transition">
-                                <i class="fa-solid fa-code text-cyan-400 w-4 text-center"></i>
-                                <span>API JOIF Reseller</span>
                             </button>
                         </nav>
                     </div>
@@ -302,8 +340,586 @@
             <!-- Dashboard Content Panels -->
             <div class="p-6 max-w-6xl w-full mx-auto space-y-6">
 
+                <!-- Toast Container -->
+                <div id="adminToastContainer" class="fixed bottom-5 right-5 z-50 space-y-2 max-w-sm w-full pointer-events-none"></div>
+
+                <!-- ==================================================== -->
+                <!-- TAB AUSPEX 1: DASHBOARD GLOBAL & SEMÁFORO COMERCIAL  -->
+                <!-- ==================================================== -->
+                <div id="tabPanelAuspexOverview" class="space-y-6">
+                    <!-- Aviso Auspex 503 / Error -->
+                    <div id="auspexOverviewAlert" class="hidden rounded-2xl p-4 border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="flex items-start gap-3">
+                            <i class="fa-solid fa-triangle-exclamation text-amber-400 text-base mt-0.5 shrink-0"></i>
+                            <div>
+                                <p class="font-bold text-amber-300" id="auspexOverviewAlertTitle">Auspex Sync no disponible</p>
+                                <p class="text-amber-200/80 mt-0.5" id="auspexOverviewAlertMsg">El resto del portal sigue operativo.</p>
+                            </div>
+                        </div>
+                        <button onclick="loadAuspexOverview()" class="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-bold text-xs transition shrink-0">
+                            <i class="fa-solid fa-rotate-right mr-1"></i> Reintentar
+                        </button>
+                    </div>
+
+                    <!-- Cabecera Estado del Clúster + Backup Telegram -->
+                    <div class="card-glass rounded-2xl p-5 border border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                        <div class="flex flex-wrap items-center gap-3">
+                            <div class="w-11 h-11 rounded-xl bg-gradient-to-tr from-cyan-600 to-emerald-500 flex items-center justify-center text-white shadow-lg shadow-cyan-600/20 shrink-0">
+                                <i class="fa-solid fa-satellite-dish text-lg"></i>
+                            </div>
+                            <div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <h3 class="text-sm sm:text-base font-extrabold text-white">Estado del Clúster Auspex Sync</h3>
+                                    <span id="auspexClusterTargetBadge" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700">
+                                        Conectando...
+                                    </span>
+                                    <span id="auspexLeaderEpochBadge" class="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-slate-900 text-cyan-300 border border-slate-700/80">
+                                        Epoch: --
+                                    </span>
+                                </div>
+                                <p id="auspexLastSyncText" class="text-xs text-slate-400 mt-0.5">Sincronizando telemetría global del clúster...</p>
+                            </div>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-2.5">
+                            <button onclick="loadAuspexOverview()" class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs transition flex items-center gap-2">
+                                <i class="fa-solid fa-arrows-rotate"></i>
+                                <span>Actualizar</span>
+                            </button>
+                            <button onclick="triggerAuspexBackup()" id="btnAuspexBackupNow" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-600 hover:from-sky-400 hover:to-cyan-500 text-white font-bold text-xs transition shadow-lg shadow-sky-500/20 flex items-center gap-2">
+                                <i class="fa-brands fa-telegram text-sm"></i>
+                                <span>Backup Cifrado a Telegram</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Tarjeta Destacada: Semáforo de Capacidad Comercial -->
+                    <div id="trafficLightCard" class="card-glass rounded-2xl p-6 border border-slate-800 transition-all duration-300">
+                        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                            <div class="flex items-start gap-4">
+                                <!-- Indicador Semáforo -->
+                                <div class="flex flex-col items-center gap-1.5 bg-slate-950/90 border border-slate-800 rounded-2xl p-2.5 shrink-0">
+                                    <span id="tlDotRed" class="w-4 h-4 rounded-full bg-slate-800 border border-slate-700 transition-all"></span>
+                                    <span id="tlDotYellow" class="w-4 h-4 rounded-full bg-slate-800 border border-slate-700 transition-all"></span>
+                                    <span id="tlDotGreen" class="w-4 h-4 rounded-full bg-slate-800 border border-slate-700 transition-all"></span>
+                                </div>
+                                <div>
+                                    <div class="flex flex-wrap items-center gap-2 mb-1">
+                                        <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Semáforo de Capacidad Comercial</span>
+                                        <span id="tlStatusBadge" class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-slate-800 text-slate-300 border border-slate-700">
+                                            SIN DATOS
+                                        </span>
+                                    </div>
+                                    <h2 id="tlHeadline" class="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
+                                        Calculando cupos VIP disponibles...
+                                    </h2>
+                                    <p id="tlSubtext" class="text-xs text-slate-400 mt-1">
+                                        Control automático de sobreventa basado en capacidad activa de la flota VIP y margen de seguridad.
+                                    </p>
+                                </div>
+                            </div>
+
+                            <!-- Dato Principal: Cupos VIP Seguros Disponibles Hoy -->
+                            <div class="bg-slate-950/80 border border-slate-800 rounded-2xl px-6 py-4 text-left lg:text-right shrink-0">
+                                <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">Cupos VIP Seguros para Vender Hoy</span>
+                                <span id="metricVipSellable" class="text-4xl font-extrabold text-emerald-400 font-mono block mt-1">--</span>
+                                <span id="metricVipRatioLabel" class="text-[11px] text-slate-400 font-mono">0 / 0 límite seguro</span>
+                            </div>
+                        </div>
+
+                        <!-- Barra de Ocupación Comercial -->
+                        <div class="mt-5 pt-4 border-t border-slate-800/80">
+                            <div class="flex items-center justify-between text-xs mb-1.5">
+                                <span class="text-slate-400 font-medium">Ocupación sobre Límite Seguro de Venta VIP</span>
+                                <span id="metricVipPctText" class="font-mono font-bold text-white">0%</span>
+                            </div>
+                            <div class="w-full h-2.5 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
+                                <div id="metricVipProgressBar" class="h-full bg-emerald-500 rounded-full transition-all duration-500" style="width: 0%"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- KPIs Detallados Auspex -->
+                    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+                        <div class="card-glass p-4 rounded-2xl border border-slate-800">
+                            <span class="text-[10px] text-slate-400 font-bold uppercase block mb-1">Capacidad VIP Flota</span>
+                            <span id="metricVipFleetCap" class="text-2xl font-extrabold text-white font-mono">0</span>
+                            <span class="text-[11px] text-slate-500 block mt-0.5">slots totales</span>
+                        </div>
+                        <div class="card-glass p-4 rounded-2xl border border-slate-800">
+                            <span class="text-[10px] text-slate-400 font-bold uppercase block mb-1">Límite Seguro VIP</span>
+                            <span id="metricVipSafeLimit" class="text-2xl font-extrabold text-cyan-400 font-mono">0</span>
+                            <span class="text-[11px] text-slate-500 block mt-0.5">tope comercial</span>
+                        </div>
+                        <div class="card-glass p-4 rounded-2xl border border-slate-800">
+                            <span class="text-[10px] text-slate-400 font-bold uppercase block mb-1">VIP Vigentes / Vendidos</span>
+                            <span id="metricVipActiveSold" class="text-xl font-extrabold text-amber-400 font-mono">0 / 0</span>
+                            <span class="text-[11px] text-slate-500 block mt-0.5">cuentas / slots</span>
+                        </div>
+                        <div class="card-glass p-4 rounded-2xl border border-slate-800">
+                            <span class="text-[10px] text-slate-400 font-bold uppercase block mb-1">Cuentas Free Activas</span>
+                            <span id="metricFreeActive" class="text-2xl font-extrabold text-violet-400 font-mono">0</span>
+                            <span class="text-[11px] text-slate-500 block mt-0.5">tier gratuito</span>
+                        </div>
+                        <div class="card-glass p-4 rounded-2xl border border-slate-800">
+                            <span class="text-[10px] text-slate-400 font-bold uppercase block mb-1">Online Ahora</span>
+                            <span id="metricOnlineNow" class="text-xl font-extrabold text-emerald-400 font-mono">0 / 0</span>
+                            <span class="text-[11px] text-slate-500 block mt-0.5">VIP / Free</span>
+                        </div>
+                        <div class="card-glass p-4 rounded-2xl border border-slate-800">
+                            <span class="text-[10px] text-slate-400 font-bold uppercase block mb-1">Consumo Global</span>
+                            <span id="metricGlobalGb" class="text-2xl font-extrabold text-sky-400 font-mono">0 GB</span>
+                            <span class="text-[11px] text-slate-500 block mt-0.5">tráfico acumulado</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ==================================================== -->
+                <!-- TAB AUSPEX 2: GESTIÓN DE FLOTA VPS (AUSPEX)          -->
+                <!-- ==================================================== -->
+                <div id="tabPanelAuspexFleet" class="hidden space-y-6">
+                    <div id="auspexFleetAlert" class="hidden rounded-2xl p-4 border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs flex items-center justify-between gap-3">
+                        <span id="auspexFleetAlertMsg">Auspex Sync no está disponible temporalmente.</span>
+                        <button onclick="loadAuspexOverview()" class="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 font-bold text-amber-200">Reintentar</button>
+                    </div>
+
+                    <!-- Formulario: Alta VPS en 1 clic -->
+                    <div class="card-glass rounded-2xl p-6 border border-slate-800 space-y-4">
+                        <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+                            <div>
+                                <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                                    <i class="fa-solid fa-bolt text-cyan-400"></i>
+                                    <span>Alta VPS en 1 Clic (Auspex Sync)</span>
+                                </h3>
+                                <p class="text-xs text-slate-400 mt-0.5">Registra un nodo en el clúster y obtén su bloque <code class="text-cyan-400 font-mono">.env</code> listo para desplegar.</p>
+                            </div>
+                        </div>
+
+                        <form id="auspexAddServerForm" onsubmit="submitAuspexCreateServer(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                            <div>
+                                <label class="block font-semibold text-slate-300 mb-1">Server ID <span class="text-rose-400">*</span></label>
+                                <input type="text" id="auspexSrvId" required pattern="[a-zA-Z0-9._-]{2,64}" placeholder="Ej: vip-ar-01" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-cyan-500">
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-slate-300 mb-1">Tier <span class="text-rose-400">*</span></label>
+                                <select id="auspexSrvTier" required class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-cyan-500">
+                                    <option value="VIP">VIP (Comercial)</option>
+                                    <option value="FREE">FREE (Gratuito / SSV)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-slate-300 mb-1">Host / IP <span class="text-rose-400">*</span></label>
+                                <input type="text" id="auspexSrvHost" required placeholder="Ej: ar1.joif.net o 45.230.10.5" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-cyan-500">
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-slate-300 mb-1">Capacidad Máxima (slots) <span class="text-rose-400">*</span></label>
+                                <input type="number" id="auspexSrvCap" required min="1" max="100000" value="150" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-cyan-500">
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-slate-300 mb-1">Código País (ISO)</label>
+                                <input type="text" id="auspexSrvCountry" maxlength="4" placeholder="Ej: AR, BR, US" value="AR" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono uppercase focus:outline-none focus:border-cyan-500">
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-slate-300 mb-1">Nombre en Catálogo</label>
+                                <input type="text" id="auspexSrvName" placeholder="Ej: Argentina VIP #1" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-cyan-500">
+                            </div>
+                            <div class="sm:col-span-2 lg:col-span-3 flex items-center justify-end pt-1">
+                                <button type="submit" id="btnAuspexAddSrv" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-white font-bold text-xs transition shadow-lg shadow-cyan-500/20 flex items-center gap-2">
+                                    <i class="fa-solid fa-plus"></i>
+                                    <span>Registrar VPS y Generar .env</span>
+                                </button>
+                            </div>
+                        </form>
+
+                        <!-- Bloque Copiable onboarding_env -->
+                        <div id="auspexOnboardingBox" class="hidden rounded-xl bg-slate-950 border border-emerald-500/30 p-4 space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-xs font-bold text-emerald-400 flex items-center gap-2">
+                                    <i class="fa-solid fa-terminal"></i>
+                                    Configuración .env generada (Onboarding VPS)
+                                </span>
+                                <button type="button" onclick="copyOnboardingEnv()" class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs transition flex items-center gap-1.5">
+                                    <i class="fa-regular fa-copy"></i>
+                                    <span>Copiar .env</span>
+                                </button>
+                            </div>
+                            <pre id="auspexOnboardingEnvPre" class="text-[11px] font-mono text-emerald-200 bg-slate-900/90 p-3 rounded-lg border border-slate-800 overflow-x-auto whitespace-pre-wrap break-all"></pre>
+                        </div>
+                    </div>
+
+                    <!-- Tabla de Flota VPS -->
+                    <div class="space-y-3">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                                <h3 class="text-base font-bold text-white">Nodos de la Flota Auspex</h3>
+                                <p class="text-xs text-slate-400">Estado en tiempo real, carga de CPU/RAM, versión de script y mantenimiento sin cortes.</p>
+                            </div>
+                            <button onclick="loadAuspexOverview()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition self-start sm:self-auto">
+                                <i class="fa-solid fa-arrows-rotate mr-1"></i> Refrescar Flota
+                            </button>
+                        </div>
+
+                        <div class="card-glass rounded-2xl border border-slate-800 overflow-x-auto">
+                            <table class="w-full text-left text-xs">
+                                <thead class="bg-slate-900/90 text-slate-400 font-semibold border-b border-slate-800">
+                                    <tr>
+                                        <th class="p-3.5">Server ID / Host</th>
+                                        <th class="p-3.5">Tier</th>
+                                        <th class="p-3.5">Estado</th>
+                                        <th class="p-3.5">Carga Usuarios</th>
+                                        <th class="p-3.5">CPU / RAM</th>
+                                        <th class="p-3.5">Script</th>
+                                        <th class="p-3.5 text-right">Acciones</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="auspexFleetTbody" class="divide-y divide-slate-800/60">
+                                    <tr>
+                                        <td colspan="7" class="p-6 text-center text-slate-500">Cargando flota Auspex...</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ==================================================== -->
+                <!-- TAB AUSPEX 3: USUARIOS VIP & MULTI-HWID              -->
+                <!-- ==================================================== -->
+                <div id="tabPanelAuspexUsers" class="hidden space-y-6">
+                    <div id="auspexUsersAlert" class="hidden rounded-2xl p-4 border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs flex items-center justify-between gap-3">
+                        <span id="auspexUsersAlertMsg">Auspex Sync no está disponible temporalmente.</span>
+                        <button onclick="loadAuspexUsers()" class="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 font-bold text-amber-200">Reintentar</button>
+                    </div>
+
+                    <!-- Formulario Crear Cuenta VIP (USERPASS / Multi-HWID) -->
+                    <div class="card-glass rounded-2xl p-6 border border-slate-800 space-y-4">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+                            <div>
+                                <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                                    <i class="fa-solid fa-crown text-amber-400"></i>
+                                    <span>Crear Cuenta VIP o Paquete Multi-HWID</span>
+                                </h3>
+                                <p class="text-xs text-slate-400 mt-0.5">Sincronización global instantánea en todos los VPS VIP del clúster.</p>
+                            </div>
+                            <div class="inline-flex rounded-xl bg-slate-900 p-1 border border-slate-800 self-start">
+                                <button type="button" id="btnModeUserpass" onclick="toggleAuspexUserMode('USERPASS')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 transition">
+                                    USERPASS
+                                </button>
+                                <button type="button" id="btnModeMultiHwid" onclick="toggleAuspexUserMode('MULTI_HWID')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition">
+                                    Paquete Multi-HWID
+                                </button>
+                            </div>
+                        </div>
+
+                        <form id="auspexCreateUserForm" onsubmit="submitAuspexCreateUser(event)" class="space-y-4 text-xs">
+                            <!-- Campos USERPASS -->
+                            <div id="auspexModeUserpassFields" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Username <span class="text-rose-400">*</span></label>
+                                    <input type="text" id="auspexNewUsername" placeholder="vip_cliente01" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Password <span class="text-slate-500">(opcional)</span></label>
+                                    <input type="text" id="auspexNewPassword" placeholder="Auto-generar si vacío" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Conexiones Máx.</label>
+                                    <input type="number" id="auspexNewMaxConn" min="1" max="100" value="2" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Días de Vigencia</label>
+                                    <input type="number" id="auspexNewDaysUp" min="1" max="3650" value="30" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Alias / Nota</label>
+                                    <input type="text" id="auspexNewAliasUp" placeholder="Ej: Juan Pérez" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-amber-500">
+                                </div>
+                            </div>
+
+                            <!-- Campos MULTI-HWID -->
+                            <div id="auspexModeMultiHwidFields" class="hidden grid grid-cols-1 lg:grid-cols-3 gap-3">
+                                <div class="lg:col-span-2">
+                                    <label class="block font-semibold text-slate-300 mb-1">Lista de HWIDs (uno por línea) <span class="text-rose-400">*</span></label>
+                                    <textarea id="auspexNewHwids" rows="3" placeholder="a1b2c3d4e5f60001&#10;a1b2c3d4e5f60002" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500"></textarea>
+                                </div>
+                                <div class="space-y-3">
+                                    <div class="grid grid-cols-2 gap-2">
+                                        <div>
+                                            <label class="block font-semibold text-slate-300 mb-1">Días</label>
+                                            <input type="number" id="auspexNewDaysHwid" min="1" max="3650" value="30" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
+                                        </div>
+                                        <div>
+                                            <label class="block font-semibold text-slate-300 mb-1">Alias</label>
+                                            <input type="text" id="auspexNewAliasHwid" placeholder="Familia López" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-amber-500">
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label class="block font-semibold text-slate-300 mb-1">Subscription ID <span class="text-slate-500">(opcional)</span></label>
+                                        <input type="text" id="auspexNewSubId" placeholder="Ej: sub_pack_001" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="flex items-center justify-end">
+                                <button type="submit" id="btnAuspexCreateUser" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-extrabold text-xs transition shadow-lg shadow-amber-500/20 flex items-center gap-2">
+                                    <i class="fa-solid fa-user-plus"></i>
+                                    <span>Crear y Propagar Cuenta VIP</span>
+                                </button>
+                            </div>
+                        </form>
+
+                        <!-- Resultado de creación -->
+                        <div id="auspexUserCreatedBox" class="hidden rounded-xl bg-slate-950 border border-amber-500/30 p-4 space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-xs font-bold text-amber-400 flex items-center gap-2">
+                                    <i class="fa-solid fa-circle-check"></i> Credenciales / Suscripción Generada
+                                </span>
+                                <button type="button" onclick="copyAuspexCreatedResult()" class="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold text-xs transition">
+                                    <i class="fa-regular fa-copy mr-1"></i> Copiar
+                                </button>
+                            </div>
+                            <pre id="auspexUserCreatedPre" class="text-[11px] font-mono text-slate-200 bg-slate-900/90 p-3 rounded-lg border border-slate-800 overflow-x-auto whitespace-pre-wrap"></pre>
+                        </div>
+                    </div>
+
+                    <!-- Buscador Instantáneo + Filtro Tier -->
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="flex flex-1 items-center gap-2">
+                            <div class="relative flex-1 max-w-md">
+                                <i class="fa-solid fa-magnifying-glass absolute left-3 top-3 text-slate-500 text-xs"></i>
+                                <input type="text" id="auspexUserSearchInput" oninput="scheduleAuspexUsersSearch()" placeholder="Buscar por username, HWID, alias o subscription_id..." class="w-full bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500">
+                            </div>
+                            <select id="auspexUserTierFilter" onchange="loadAuspexUsers()" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500">
+                                <option value="">Todos los Tiers</option>
+                                <option value="VIP">Solo VIP</option>
+                                <option value="FREE">Solo FREE</option>
+                            </select>
+                        </div>
+                        <button onclick="loadAuspexUsers()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition self-start sm:self-auto">
+                            <i class="fa-solid fa-arrows-rotate mr-1"></i> Buscar
+                        </button>
+                    </div>
+
+                    <!-- Tabla de Usuarios Auspex -->
+                    <div class="card-glass rounded-2xl border border-slate-800 overflow-x-auto">
+                        <table class="w-full text-left text-xs">
+                            <thead class="bg-slate-900/90 text-slate-400 font-semibold border-b border-slate-800">
+                                <tr>
+                                    <th class="p-3.5">Usuario / HWID</th>
+                                    <th class="p-3.5">Alias</th>
+                                    <th class="p-3.5">Tier / Modo</th>
+                                    <th class="p-3.5">Estado</th>
+                                    <th class="p-3.5">Conn.</th>
+                                    <th class="p-3.5">Vencimiento</th>
+                                    <th class="p-3.5">Consumo</th>
+                                    <th class="p-3.5">Subscription ID</th>
+                                    <th class="p-3.5 text-right">Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody id="auspexUsersTbody" class="divide-y divide-slate-800/60">
+                                <tr>
+                                    <td colspan="9" class="p-6 text-center text-slate-500">Cargando usuarios de Auspex...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- ==================================================== -->
+                <!-- TAB AUSPEX 4: SWITCHES GLOBALES EN CALIENTE          -->
+                <!-- ==================================================== -->
+                <div id="tabPanelAuspexSettings" class="hidden space-y-6">
+                    <div id="auspexSettingsAlert" class="hidden rounded-2xl p-4 border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs flex items-center justify-between gap-3">
+                        <span id="auspexSettingsAlertMsg">Auspex Sync no está disponible temporalmente.</span>
+                        <button onclick="loadAuspexOverview()" class="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 font-bold text-amber-200">Reintentar</button>
+                    </div>
+
+                    <div class="card-glass rounded-2xl p-6 border border-slate-800 space-y-6">
+                        <div class="pb-3 border-b border-slate-800">
+                            <h3 class="text-base font-bold text-white flex items-center gap-2">
+                                <i class="fa-solid fa-fire text-violet-400"></i>
+                                <span>Switches Globales en Caliente (Auspex Sync)</span>
+                            </h3>
+                            <p class="text-xs text-slate-400 mt-0.5">Los cambios se propagan a toda la flota y la App sin reiniciar servidores.</p>
+                        </div>
+
+                        <form id="auspexHotSettingsForm" onsubmit="submitAuspexSettings(event)" class="space-y-5 text-xs">
+                            <div class="flex items-center justify-between p-4 rounded-xl bg-slate-900/80 border border-slate-800">
+                                <div>
+                                    <h4 class="text-sm font-bold text-white">Límite 1 GB/h Acumulable en Tier Free</h4>
+                                    <p class="text-xs text-slate-400 mt-0.5">Activa o desactiva en caliente el control de cuota por hora en cuentas gratuitas (<code class="text-violet-300 font-mono">free_gb_limit_enabled</code>).</p>
+                                </div>
+                                <label class="switch shrink-0 ml-4">
+                                    <input type="checkbox" id="auspexSetFreeGbLimit">
+                                    <span class="slider"></span>
+                                </label>
+                            </div>
+
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Minutos por Anuncio SSV</label>
+                                    <input type="number" id="auspexSetAdMinutes" min="0" max="1440" value="60" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-violet-500">
+                                    <span class="text-[11px] text-slate-500 mt-1 block font-mono">free_ad_reward_minutes</span>
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">MB por Anuncio SSV</label>
+                                    <input type="number" id="auspexSetAdMb" min="0" max="102400" value="1024" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-violet-500">
+                                    <span class="text-[11px] text-slate-500 mt-1 block font-mono">free_ad_reward_mb</span>
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Tope Tanque (Minutos)</label>
+                                    <input type="number" id="auspexSetTankMax" min="0" max="10080" value="360" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-violet-500">
+                                    <span class="text-[11px] text-slate-500 mt-1 block font-mono">free_tank_max_minutes</span>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label class="block font-semibold text-slate-300 mb-1">Anuncio Global (App / Portal)</label>
+                                <textarea id="auspexSetAnnouncement" rows="3" placeholder="Mensaje global visible para usuarios (deja vacío para desactivar)..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-violet-500"></textarea>
+                                <span class="text-[11px] text-slate-500 mt-1 block font-mono">announcement</span>
+                            </div>
+
+                            <div class="flex items-center justify-end pt-2">
+                                <button type="submit" id="btnSaveAuspexSettings" class="px-6 py-2.5 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-600 hover:from-violet-400 hover:to-fuchsia-500 text-white font-bold text-xs transition shadow-lg shadow-violet-500/20 flex items-center gap-2">
+                                    <i class="fa-solid fa-bolt"></i>
+                                    <span>Guardar en Caliente</span>
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+
+                <!-- ==================================================== -->
+                <!-- TAB COMERCIAL: PLANES RESELLER & CHYTAPAY            -->
+                <!-- ==================================================== -->
+                <div id="tabPanelResellerPlans" class="hidden space-y-6">
+                    <!-- Tarjeta Informativa Integración ChytaPay -->
+                    <div class="card-glass rounded-2xl p-6 border border-emerald-500/25 space-y-4">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+                            <div class="flex items-center gap-3">
+                                <div class="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center text-lg shrink-0">
+                                    <i class="fa-solid fa-credit-card"></i>
+                                </div>
+                                <div>
+                                    <h3 class="text-sm sm:text-base font-bold text-white flex flex-wrap items-center gap-2">
+                                        <span>Integración ChytaPay</span>
+                                        <span class="text-xs font-mono text-emerald-400 font-semibold">(chytapay.com.ar)</span>
+                                    </h3>
+                                    <p class="text-xs text-slate-400">Automatización de cobros ARS/USD y acreditación verificada por firma HMAC.</p>
+                                </div>
+                            </div>
+                            <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 self-start sm:self-auto">
+                                <span class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot"></span>
+                                Idempotencia Activa
+                            </span>
+                        </div>
+
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                            <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-2">
+                                <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">URL del Webhook (POST)</span>
+                                <div class="flex items-center gap-2">
+                                    <code id="chytapayWebhookUrlCode" class="flex-1 text-emerald-300 font-mono bg-slate-900 px-3 py-2 rounded-lg border border-slate-800 truncate">POST /api/webhooks/chytapay</code>
+                                    <button type="button" onclick="copyChytapayWebhookUrl()" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs transition shrink-0">
+                                        <i class="fa-regular fa-copy"></i>
+                                    </button>
+                                </div>
+                                <p class="text-[11px] text-slate-400">Configura esta URL en tu panel de <b>chytapay.com.ar</b> con el secreto <code class="text-slate-300 font-mono">CHYTAPAY_WEBHOOK_SECRET</code>.</p>
+                            </div>
+
+                            <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-2">
+                                <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">Cabeceras de Seguridad Requeridas</span>
+                                <div class="flex flex-wrap gap-2">
+                                    <code class="px-2.5 py-1 rounded-lg bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 font-mono text-[11px]">X-Chytapay-Timestamp</code>
+                                    <code class="px-2.5 py-1 rounded-lg bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 font-mono text-[11px]">X-Chytapay-Signature</code>
+                                </div>
+                                <p class="text-[11px] text-slate-400">Ventana anti-replay de 300s y deduplicación por <code class="text-slate-300 font-mono">event_id</code> en SQLite para evitar acreditaciones duplicadas.</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Formulario Crear / Editar Plan Reseller -->
+                    <div class="card-glass rounded-2xl p-6 border border-slate-800 space-y-4">
+                        <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+                            <div>
+                                <h3 id="resellerPlanFormTitle" class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                                    <i class="fa-solid fa-tags text-emerald-400"></i>
+                                    <span>Nuevo Plan para Resellers</span>
+                                </h3>
+                                <p class="text-xs text-slate-400 mt-0.5">Define paquetes de cupos VIP o FREE con precios en ARS y USD.</p>
+                            </div>
+                            <button type="button" id="btnCancelPlanEdit" onclick="resetResellerPlanForm()" class="hidden px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition">
+                                Cancelar Edición
+                            </button>
+                        </div>
+
+                        <form id="resellerPlanForm" onsubmit="submitResellerPlan(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                            <input type="hidden" id="planEditId" value="">
+                            <div class="sm:col-span-2">
+                                <label class="block font-semibold text-slate-300 mb-1">Nombre del Plan <span class="text-rose-400">*</span></label>
+                                <input type="text" id="planName" required maxlength="100" placeholder="Ej: Pack Reseller 50 Cupos VIP" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-emerald-500">
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-slate-300 mb-1">Tier</label>
+                                <select id="planTier" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-emerald-500">
+                                    <option value="VIP">VIP</option>
+                                    <option value="FREE">FREE</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-slate-300 mb-1">Cupos (max_slots)</label>
+                                <input type="number" id="planMaxSlots" required min="1" max="100000" value="20" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-emerald-500">
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-slate-300 mb-1">Duración (días)</label>
+                                <input type="number" id="planDurationDays" required min="1" max="3650" value="30" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-emerald-500">
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-slate-300 mb-1">Precio ARS ($)</label>
+                                <input type="number" id="planPriceArs" required min="0" step="0.01" value="15000" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-emerald-500">
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-slate-300 mb-1">Precio USD (US$)</label>
+                                <input type="number" id="planPriceUsd" required min="0" step="0.01" value="15" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-emerald-500">
+                            </div>
+                            <div class="flex items-end justify-between gap-3">
+                                <label class="inline-flex items-center gap-2 cursor-pointer pb-2">
+                                    <input type="checkbox" id="planIsActive" checked class="w-4 h-4 rounded accent-emerald-500">
+                                    <span class="font-semibold text-slate-300">Activo</span>
+                                </label>
+                                <button type="submit" id="btnSaveResellerPlan" class="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs transition shadow-lg shadow-emerald-500/20 flex items-center gap-1.5">
+                                    <i class="fa-solid fa-floppy-disk"></i>
+                                    <span id="btnSaveResellerPlanText">Crear Plan</span>
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <!-- Tabla de Planes Reseller -->
+                    <div class="card-glass rounded-2xl border border-slate-800 overflow-x-auto">
+                        <table class="w-full text-left text-xs">
+                            <thead class="bg-slate-900/90 text-slate-400 font-semibold border-b border-slate-800">
+                                <tr>
+                                    <th class="p-3.5">Plan</th>
+                                    <th class="p-3.5">Tier</th>
+                                    <th class="p-3.5">Cupos</th>
+                                    <th class="p-3.5">Duración</th>
+                                    <th class="p-3.5">Precio ARS</th>
+                                    <th class="p-3.5">Precio USD</th>
+                                    <th class="p-3.5">Estado</th>
+                                    <th class="p-3.5 text-right">Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody id="resellerPlansTbody" class="divide-y divide-slate-800/60">
+                                <tr>
+                                    <td colspan="8" class="p-6 text-center text-slate-500">Cargando planes reseller...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
                 <!-- TAB 1: INICIO Y SERVIDORES -->
-                <div id="tabPanelServers" class="space-y-6">
+                <div id="tabPanelServers" class="hidden space-y-6">
                     <!-- KPI Cards -->
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
                         <div class="card-glass p-4 rounded-2xl border border-slate-800">
@@ -610,7 +1226,7 @@
                             <form onsubmit="submitChangePassword(event)" class="space-y-3">
                                 <div>
                                     <label class="block text-xs font-semibold text-slate-400 mb-1">Nueva Contraseña</label>
-                                    <input type="password" id="newAdminPassInput" required minlength="6" placeholder="Mínimo 6 caracteres" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-xs text-white focus:outline-none focus:border-emerald-500">
+                                    <input type="password" id="newAdminPassInput" required minlength="8" placeholder="Mínimo 8 caracteres" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-xs text-white focus:outline-none focus:border-emerald-500">
                                 </div>
                                 <div id="changePassMsg" class="hidden text-xs"></div>
                                 <button type="submit" class="w-full py-2.5 bg-emerald-500 hover:bg-emerald-600 font-bold text-white rounded-xl text-xs transition">
@@ -922,7 +1538,7 @@
                 <div class="grid grid-cols-2 gap-3">
                     <div>
                         <label class="block font-semibold text-slate-300 mb-1">Clave API del VPS</label>
-                        <input type="text" id="srvApiSecret" value="joif2026" placeholder="joif2026" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-white focus:border-emerald-500 focus:outline-none">
+                        <input type="password" id="srvApiSecret" value="" placeholder="Secreto API del VPS" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2.5 text-white focus:border-emerald-500 focus:outline-none">
                     </div>
                     <div>
                         <label class="block font-semibold text-slate-300 mb-1">Límite Cuentas/Día</label>
@@ -950,6 +1566,82 @@
         let currentSettings = {};
         let adminToken = localStorage.getItem('mivpn_admin_token') || '';
         let portalPublicConfig = { telegram_verification_enabled: false, telegram_bot_username: '', telegram_group_link: '' };
+        let auspexOverviewCache = null;
+        let auspexUserCreateMode = 'USERPASS';
+        let auspexSearchTimer = null;
+        let resellerPlansCache = [];
+
+        function escapeHtml(value) {
+            if (value === null || value === undefined) return '';
+            return String(value)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;')
+                .replace(/`/g, '&#96;');
+        }
+
+        function formatBytesToGB(bytes) {
+            const num = Number(bytes);
+            if (!Number.isFinite(num) || num <= 0) return '0.00 GB';
+            const gb = num / (1024 ** 3);
+            return `${gb.toFixed(2)} GB`;
+        }
+
+        function formatDateShort(value) {
+            if (!value) return '—';
+            const d = new Date(value);
+            if (Number.isNaN(d.getTime())) return String(value);
+            return d.toLocaleString();
+        }
+
+        function generateSecurePassword(length = 12) {
+            const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+            const array = new Uint32Array(length);
+            if (window.crypto && window.crypto.getRandomValues) {
+                window.crypto.getRandomValues(array);
+                return Array.from(array, (x) => chars[x % chars.length]).join('');
+            }
+            let out = '';
+            for (let i = 0; i < length; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
+            return out;
+        }
+
+        function showAdminToast(message, type = 'info') {
+            const container = document.getElementById('adminToastContainer');
+            if (!container) return;
+            const styles = {
+                success: 'bg-emerald-950/95 border-emerald-500/40 text-emerald-200',
+                error: 'bg-rose-950/95 border-rose-500/40 text-rose-200',
+                warning: 'bg-amber-950/95 border-amber-500/40 text-amber-200',
+                info: 'bg-slate-900/95 border-cyan-500/40 text-slate-200'
+            };
+            const icons = {
+                success: 'fa-circle-check text-emerald-400',
+                error: 'fa-circle-xmark text-rose-400',
+                warning: 'fa-triangle-exclamation text-amber-400',
+                info: 'fa-circle-info text-cyan-400'
+            };
+            const toast = document.createElement('div');
+            toast.className = `pointer-events-auto rounded-xl border px-4 py-3 text-xs font-semibold shadow-2xl backdrop-blur-md flex items-start gap-2.5 transition-all duration-200 ${styles[type] || styles.info}`;
+            toast.innerHTML = `<i class="fa-solid ${icons[type] || icons.info} mt-0.5 shrink-0"></i><span class="break-words">${escapeHtml(message)}</span>`;
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                toast.style.transform = 'translateY(6px)';
+                setTimeout(() => toast.remove(), 220);
+            }, 4200);
+        }
+
+        async function copyToClipboardSafe(text, successMsg = 'Copiado al portapapeles') {
+            try {
+                await navigator.clipboard.writeText(text);
+                showAdminToast(successMsg, 'success');
+            } catch {
+                showAdminToast('No se pudo copiar automáticamente. Cópialo manualmente.', 'warning');
+            }
+        }
 
         async function loadPublicConfig() {
             try {
@@ -1011,16 +1703,21 @@
             grid.innerHTML = servers.map(s => {
                 const percent = Math.min(100, Math.round((s.accounts_today / s.daily_limit) * 100));
                 const isFull = s.slots_remaining <= 0;
+                const safeId = escapeHtml(s.id);
+                const safeFlag = escapeHtml(s.flag || '🌐');
+                const safeName = escapeHtml(s.name);
+                const safeCountry = escapeHtml(s.country_name);
+                const safeDomain = escapeHtml(s.domain);
 
                 return `
                     <div class="card-glass rounded-2xl p-5 flex flex-col justify-between transition-all duration-300">
                         <div>
                             <div class="flex items-start justify-between mb-3">
                                 <div class="flex items-center gap-3">
-                                    <span class="text-3xl">${s.flag || '🌐'}</span>
+                                    <span class="text-3xl">${safeFlag}</span>
                                     <div>
-                                        <h3 class="font-bold text-white text-base leading-snug">${s.name}</h3>
-                                        <span class="text-xs text-slate-400">${s.country_name}</span>
+                                        <h3 class="font-bold text-white text-base leading-snug">${safeName}</h3>
+                                        <span class="text-xs text-slate-400">${safeCountry}</span>
                                     </div>
                                 </div>
                                 <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
@@ -1031,18 +1728,18 @@
                             <div class="bg-slate-900/70 rounded-xl p-3 border border-slate-800/80 mb-4 space-y-1.5 text-xs font-mono">
                                 <div class="flex justify-between text-slate-300">
                                     <span class="text-slate-500">Host:</span>
-                                    <span class="text-emerald-400 font-bold">${s.domain}</span>
+                                    <span class="text-emerald-400 font-bold">${safeDomain}</span>
                                 </div>
                                 <div class="flex justify-between text-slate-300">
                                     <span class="text-slate-500">Puertos:</span>
-                                    <span>WS: ${s.ports.proxy} | SSH: ${s.ports.ssh} | UDP: ${s.ports.udpgw}</span>
+                                    <span>WS: ${Number(s.ports?.proxy) || 80} | SSH: ${Number(s.ports?.ssh) || 22} | UDP: ${Number(s.ports?.udpgw) || 7300}</span>
                                 </div>
                             </div>
 
                             <div class="mb-4">
                                 <div class="flex justify-between text-[11px] text-slate-400 mb-1">
                                     <span>Cupos de hoy:</span>
-                                    <span class="${isFull ? 'text-rose-400 font-bold' : 'text-slate-300'}">${s.accounts_today}/${s.daily_limit} (${s.slots_remaining} disp.)</span>
+                                    <span class="${isFull ? 'text-rose-400 font-bold' : 'text-slate-300'}">${Number(s.accounts_today) || 0}/${Number(s.daily_limit) || 0} (${Number(s.slots_remaining) || 0} disp.)</span>
                                 </div>
                                 <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
                                     <div class="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full" style="width: ${percent}%"></div>
@@ -1050,7 +1747,7 @@
                             </div>
                         </div>
 
-                        <button onclick="openCreateModal('${s.id}')" ${isFull ? 'disabled' : ''} class="w-full py-2.5 px-4 rounded-xl font-bold text-xs ${isFull ? 'bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-emerald-500 hover:bg-emerald-600 text-white shadow-lg shadow-emerald-500/20 transition flex items-center justify-center gap-2'}">
+                        <button type="button" data-public-action="open-create" data-server-id="${safeId}" ${isFull ? 'disabled' : ''} class="w-full py-2.5 px-4 rounded-xl font-bold text-xs ${isFull ? 'bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-emerald-500 hover:bg-emerald-600 text-white shadow-lg shadow-emerald-500/20 transition flex items-center justify-center gap-2'}">
                             <i class="fa-solid fa-user-plus"></i>
                             <span>${isFull ? 'Cupos Agotados por Hoy' : 'Crear Cuenta (2 Días)'}</span>
                         </button>
@@ -1283,7 +1980,11 @@
             document.getElementById('publicApp').classList.add('hidden');
             document.getElementById('adminApp').classList.remove('hidden');
             window.location.hash = 'admin';
-            switchAdminTab('servers');
+            const webhookEl = document.getElementById('chytapayWebhookUrlCode');
+            if (webhookEl) {
+                webhookEl.textContent = `POST ${window.location.origin}/api/webhooks/chytapay`;
+            }
+            switchAdminTab('auspexOverview');
             loadAdminData();
         }
 
@@ -1301,10 +2002,22 @@
         }
 
         function switchAdminTab(tab) {
-            const tabs = ['servers', 'accounts', 'api', 'settings'];
+            const tabs = [
+                'auspexOverview',
+                'auspexFleet',
+                'auspexUsers',
+                'auspexSettings',
+                'resellerPlans',
+                'servers',
+                'accounts',
+                'api',
+                'settings'
+            ];
             tabs.forEach(t => {
-                const navBtn = document.getElementById('navTab' + t.charAt(0).toUpperCase() + t.slice(1));
-                const panel = document.getElementById('tabPanel' + t.charAt(0).toUpperCase() + t.slice(1));
+                const suffix = t.charAt(0).toUpperCase() + t.slice(1);
+                const navBtn = document.getElementById('navTab' + suffix);
+                const panel = document.getElementById('tabPanel' + suffix);
+                if (!navBtn || !panel) return;
                 if (t === tab) {
                     navBtn.className = "w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-white bg-slate-800/80 border border-slate-700/60 transition";
                     panel.classList.remove('hidden');
@@ -1315,15 +2028,24 @@
             });
 
             const headerTitles = {
+                auspexOverview: { title: "Dashboard Global & Semáforo Comercial", sub: "Capacidad VIP segura, telemetría en vivo, estado Primario/Standby y backups cifrados." },
+                auspexFleet: { title: "Flota VPS (Auspex Sync)", sub: "Alta en 1 clic con .env, draining suave, actualizaciones remotas y estado de nodos." },
+                auspexUsers: { title: "Usuarios VIP & Multi-HWID", sub: "Búsqueda instantánea, altas USERPASS / Multi-HWID, renovaciones y baneo <15s." },
+                auspexSettings: { title: "Switches Globales en Caliente", sub: "Ajustes de cuota Free, recompensas SSV y anuncio global sin reiniciar servicios." },
+                resellerPlans: { title: "Planes para Resellers & ChytaPay", sub: "Gestión comercial de paquetes ARS/USD e integración de webhook verificado." },
                 servers: { title: "Panel de Ventas (SaaS White-Label)", sub: "Configura tu propia tienda de internet seguro en tu subdominio personalizado." },
                 accounts: { title: "Cuentas Creadas en el Clúster", sub: "Historial completo de accesos SSH y tiempos de vigencia." },
                 api: { title: "</> API JOIF Reseller", sub: "Configuración de Tokens para Revendedores, Bots y Clientes Externos." },
                 settings: { title: "Ajustes del Sistema", sub: "Contraseñas maestras, anti-bot y parámetros globales." }
             };
 
-            document.getElementById('adminHeaderTitle').innerText = headerTitles[tab].title;
-            document.getElementById('adminHeaderSubtitle').innerText = headerTitles[tab].sub;
+            const meta = headerTitles[tab] || headerTitles.auspexOverview;
+            document.getElementById('adminHeaderTitle').innerText = meta.title;
+            document.getElementById('adminHeaderSubtitle').innerText = meta.sub;
 
+            if (tab === 'auspexOverview' || tab === 'auspexFleet' || tab === 'auspexSettings') loadAuspexOverview();
+            if (tab === 'auspexUsers') loadAuspexUsers();
+            if (tab === 'resellerPlans') loadResellerPlans();
             if (tab === 'accounts') loadAdminAccounts();
             if (tab === 'api') loadApiKeysAndSettings();
         }
@@ -1377,18 +2099,18 @@
                     <div class="p-4 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-slate-700 transition">
                         <div>
                             <div class="flex items-center gap-2">
-                                <span class="text-xl">${s.flag}</span>
-                                <span class="font-bold text-white text-sm">${s.name}</span>
-                                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-800 text-slate-300">ID: ${s.id}</span>
+                                <span class="text-xl">${escapeHtml(s.flag || '🌐')}</span>
+                                <span class="font-bold text-white text-sm">${escapeHtml(s.name)}</span>
+                                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-800 text-slate-300">ID: ${escapeHtml(s.id)}</span>
                             </div>
-                            <span class="text-slate-400 block text-xs mt-1 font-mono">${s.domain} (${s.ip}) — API: <code class="text-emerald-400">${s.api_url}</code></span>
-                            <span class="text-slate-500 block text-[11px] mt-1 font-mono">SSH: ${s.ssh_port} | WS: ${s.proxy_port} | UDP: ${s.udpgw_port} | Cupos: ${s.today_accounts || 0} / ${s.daily_limit}</span>
+                            <span class="text-slate-400 block text-xs mt-1 font-mono">${escapeHtml(s.domain)} (${escapeHtml(s.ip)}) — API: <code class="text-emerald-400">${escapeHtml(s.api_url)}</code></span>
+                            <span class="text-slate-500 block text-[11px] mt-1 font-mono">SSH: ${Number(s.ssh_port) || 22} | WS: ${Number(s.proxy_port) || 80} | UDP: ${Number(s.udpgw_port) || 7300} | Cupos: ${Number(s.today_accounts) || 0} / ${Number(s.daily_limit) || 0}</span>
                         </div>
                         <div class="flex items-center gap-2">
-                            <button onclick="pingServer('${s.id}')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs flex items-center gap-1.5 transition">
+                            <button type="button" data-legacy-server-action="ping" data-server-id="${escapeHtml(s.id)}" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs flex items-center gap-1.5 transition">
                                 <i class="fa-solid fa-wifi text-[10px]"></i> Ping
                             </button>
-                            <button onclick="deleteServer('${s.id}', '${s.name}')" class="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500 text-rose-400 hover:text-white font-bold text-xs transition">
+                            <button type="button" data-legacy-server-action="delete" data-server-id="${escapeHtml(s.id)}" data-server-name="${escapeHtml(s.name)}" class="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500 text-rose-400 hover:text-white font-bold text-xs transition">
                                 <i class="fa-solid fa-trash"></i>
                             </button>
                         </div>
@@ -1400,9 +2122,9 @@
                     document.getElementById('vpsIdCount').innerText = `${data.servers.length} Disponibles`;
                     vpsBox.innerHTML = data.servers.map(s => `
                         <span class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs font-mono text-slate-200 flex items-center gap-2">
-                            <span>${s.flag}</span>
-                            <b class="text-orange-400">${s.id}</b>
-                            <span class="text-slate-500 text-[11px]">(${s.domain})</span>
+                            <span>${escapeHtml(s.flag || '🌐')}</span>
+                            <b class="text-orange-400">${escapeHtml(s.id)}</b>
+                            <span class="text-slate-500 text-[11px]">(${escapeHtml(s.domain)})</span>
                         </span>
                     `).join('');
                 } else {
@@ -1427,7 +2149,7 @@
                 allAccounts = data.accounts;
                 renderAccountsTable(allAccounts);
             } catch (err) {
-                tbody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-rose-400">Error: ${err.message}</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-rose-400">Error: ${escapeHtml(err.message)}</td></tr>`;
             }
         }
 
@@ -1442,17 +2164,17 @@
                 const isExpired = new Date(a.expires_at) < new Date();
                 return `
                     <tr class="hover:bg-slate-900/40 transition">
-                        <td class="p-3.5 font-bold text-emerald-400">${a.username}</td>
-                        <td class="p-3.5 text-slate-300">${a.flag || '🌐'} ${a.server_name || a.server_id}</td>
-                        <td class="p-3.5 text-slate-400 text-[11px]">${a.created_by_ip || 'Web'}</td>
-                        <td class="p-3.5 text-slate-400 text-[11px]">${new Date(a.created_at).toLocaleDateString()}</td>
+                        <td class="p-3.5 font-bold text-emerald-400">${escapeHtml(a.username)}</td>
+                        <td class="p-3.5 text-slate-300">${escapeHtml(a.flag || '🌐')} ${escapeHtml(a.server_name || a.server_id)}</td>
+                        <td class="p-3.5 text-slate-400 text-[11px]">${escapeHtml(a.created_by_ip || 'Web')}</td>
+                        <td class="p-3.5 text-slate-400 text-[11px]">${escapeHtml(new Date(a.created_at).toLocaleDateString())}</td>
                         <td class="p-3.5">
                             <span class="px-2 py-0.5 rounded text-[10px] font-bold ${isExpired ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'}">
-                                ${new Date(a.expires_at).toLocaleString()}
+                                ${escapeHtml(new Date(a.expires_at).toLocaleString())}
                             </span>
                         </td>
                         <td class="p-3.5 text-right">
-                            <button onclick="deleteAccount('${a.id}', '${a.username}')" class="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500 text-rose-400 hover:text-white transition">
+                            <button type="button" data-legacy-account-action="delete" data-account-id="${escapeHtml(a.id)}" data-account-user="${escapeHtml(a.username)}" class="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500 text-rose-400 hover:text-white transition">
                                 <i class="fa-solid fa-trash text-[11px]"></i>
                             </button>
                         </td>
@@ -1686,23 +2408,23 @@
 
                 if (res.ok && data.success) {
                     resultDiv.className = 'text-xs p-3 rounded-xl border bg-emerald-500/10 border-emerald-500/30 text-emerald-300 space-y-1';
-                    let html = `<div><i class="fa-solid fa-circle-check mr-1 text-emerald-400"></i> <b>¡Bot Conectado con Éxito!</b> Nombre: <b>${data.bot.first_name}</b> (@${data.bot.username})</div>`;
-                    if (data.bot.username) {
+                    let html = `<div><i class="fa-solid fa-circle-check mr-1 text-emerald-400"></i> <b>¡Bot Conectado con Éxito!</b> Nombre: <b>${escapeHtml(data.bot?.first_name)}</b> (@${escapeHtml(data.bot?.username)})</div>`;
+                    if (data.bot?.username) {
                         document.getElementById('settingTelegramBotUser').value = data.bot.username;
                     }
                     if (data.group) {
-                        html += `<div><i class="fa-solid fa-users mr-1 text-sky-400"></i> Grupo detectado: <b>${data.group.title}</b> (${data.group.type}) - Permisos del bot: <b>${data.group.bot_status}</b></div>`;
+                        html += `<div><i class="fa-solid fa-users mr-1 text-sky-400"></i> Grupo detectado: <b>${escapeHtml(data.group.title)}</b> (${escapeHtml(data.group.type)}) - Permisos del bot: <b>${escapeHtml(data.group.bot_status)}</b></div>`;
                     } else if (group) {
                         html += `<div class="text-amber-400"><i class="fa-solid fa-triangle-exclamation mr-1"></i> No se pudo verificar el grupo. Asegúrate de que el bot sea Administrador en el grupo.</div>`;
                     }
                     resultDiv.innerHTML = html;
                 } else {
                     resultDiv.className = 'text-xs p-3 rounded-xl border bg-rose-500/10 border-rose-500/30 text-rose-300';
-                    resultDiv.innerHTML = `<i class="fa-solid fa-circle-xmark mr-1 text-rose-400"></i> <b>Error:</b> ${data.error || 'No se pudo conectar con el bot.'}`;
+                    resultDiv.innerHTML = `<i class="fa-solid fa-circle-xmark mr-1 text-rose-400"></i> <b>Error:</b> ${escapeHtml(data.error || 'No se pudo conectar con el bot.')}`;
                 }
             } catch (err) {
                 resultDiv.className = 'text-xs p-3 rounded-xl border bg-rose-500/10 border-rose-500/30 text-rose-300';
-                resultDiv.innerHTML = `<i class="fa-solid fa-circle-xmark mr-1 text-rose-400"></i> Error de red: ${err.message}`;
+                resultDiv.innerHTML = `<i class="fa-solid fa-circle-xmark mr-1 text-rose-400"></i> Error de red: ${escapeHtml(err.message)}`;
             } finally {
                 btn.disabled = false;
             }
@@ -1716,7 +2438,7 @@
             document.getElementById('srvPortSsh').value = 22;
             document.getElementById('srvPortProxy').value = 80;
             document.getElementById('srvPortUdpgw').value = 7300;
-            document.getElementById('srvApiSecret').value = 'joif2026';
+            document.getElementById('srvApiSecret').value = '';
             document.getElementById('srvLimit').value = 50;
             document.getElementById('addServerError').classList.add('hidden');
             document.getElementById('addServerModal').classList.remove('hidden');
@@ -1803,6 +2525,953 @@
                 alert('Error al hacer ping: ' + e.message);
             }
         }
+
+        // --------------------------------------------------------
+        // 7. AUSPEX SYNC: OVERVIEW, SEMÁFORO COMERCIAL Y BACKUP
+        // --------------------------------------------------------
+        function setAuspexUnavailableState(show, title = '', message = '') {
+            const overviewAlert = document.getElementById('auspexOverviewAlert');
+            const fleetAlert = document.getElementById('auspexFleetAlert');
+            const settingsAlert = document.getElementById('auspexSettingsAlert');
+            if (show) {
+                if (overviewAlert) {
+                    document.getElementById('auspexOverviewAlertTitle').textContent = title || 'Auspex Sync no configurado (503)';
+                    document.getElementById('auspexOverviewAlertMsg').textContent = message || 'Configura AUSPEX_PRIMARY_URL y AUSPEX_ADMIN_SECRET en el backend. Las demás pestañas del portal siguen operando con normalidad.';
+                    overviewAlert.classList.remove('hidden');
+                }
+                if (fleetAlert) {
+                    document.getElementById('auspexFleetAlertMsg').textContent = message || 'Auspex Sync no está configurado (503).';
+                    fleetAlert.classList.remove('hidden');
+                }
+                if (settingsAlert) {
+                    document.getElementById('auspexSettingsAlertMsg').textContent = message || 'Auspex Sync no está configurado (503).';
+                    settingsAlert.classList.remove('hidden');
+                }
+            } else {
+                if (overviewAlert) overviewAlert.classList.add('hidden');
+                if (fleetAlert) fleetAlert.classList.add('hidden');
+                if (settingsAlert) settingsAlert.classList.add('hidden');
+            }
+        }
+
+        async function auspexFetch(url, options = {}) {
+            const headers = {
+                Authorization: `Bearer ${adminToken}`,
+                ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+                ...(options.headers || {})
+            };
+            const res = await fetch(url, { ...options, headers });
+            let data = {};
+            try {
+                data = await res.json();
+            } catch {
+                data = {};
+            }
+            return { ok: res.ok, status: res.status, data };
+        }
+
+        async function loadAuspexOverview() {
+            const syncText = document.getElementById('auspexLastSyncText');
+            if (syncText) syncText.textContent = 'Consultando clúster Auspex Sync...';
+
+            try {
+                const { ok, status, data } = await auspexFetch('/api/admin/auspex/overview');
+
+                if (status === 503 || data?.code === 'AUSPEX_NOT_CONFIGURED' || data?.code === 'AUSPEX_UNREACHABLE') {
+                    const isNotCfg = data?.code === 'AUSPEX_NOT_CONFIGURED';
+                    setAuspexUnavailableState(
+                        true,
+                        isNotCfg ? 'Auspex Sync no está configurado (503)' : 'Auspex Sync temporalmente inaccesible (503)',
+                        data?.error || 'Verifica la conexión con el clúster Auspex. Las demás secciones del portal siguen funcionando.'
+                    );
+                    const badge = document.getElementById('auspexClusterTargetBadge');
+                    if (badge) {
+                        badge.textContent = isNotCfg ? 'NO CONFIGURADO' : 'SIN CONEXIÓN';
+                        badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30';
+                    }
+                    if (syncText) syncText.textContent = data?.error || 'Sin enlace con Auspex Sync.';
+                    const fleetTbody = document.getElementById('auspexFleetTbody');
+                    if (fleetTbody) {
+                        fleetTbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-amber-300/90">${escapeHtml(data?.error || 'Auspex Sync no disponible (503).')}</td></tr>`;
+                    }
+                    return;
+                }
+
+                if (!ok) {
+                    throw new Error(data?.error || `Error HTTP ${status}`);
+                }
+
+                setAuspexUnavailableState(false);
+                auspexOverviewCache = data;
+                renderAuspexOverview(data);
+                renderAuspexFleet(data.servers || data.nodes || []);
+                populateAuspexSettingsForm(data.settings || data.global_settings || data.config || null);
+            } catch (err) {
+                setAuspexUnavailableState(true, 'Error al consultar Auspex Sync', err.message || 'No se pudo obtener el estado del clúster.');
+                if (syncText) syncText.textContent = 'Error de comunicación con el backend.';
+            }
+        }
+
+        function renderAuspexOverview(data) {
+            const cap = data.commercial_capacity || {};
+            const light = String(cap.traffic_light || 'RED').toUpperCase();
+
+            const fleetCap = Number(cap.vip_fleet_capacity ?? 0);
+            const safeLimit = Number(cap.vip_safe_sell_limit ?? 0);
+            const vipActiveUsers = Number(cap.vip_active_users ?? 0);
+            const vipSoldSlots = Number(cap.vip_sold_slots ?? cap.vip_active_slots ?? vipActiveUsers ?? 0);
+            const sellableAvail = Number(
+                cap.vip_sellable_slots_available ?? Math.max(0, safeLimit - vipSoldSlots)
+            );
+            const freeActive = Number(cap.free_active_users ?? 0);
+            const vipOnline = Number(cap.vip_online_now ?? 0);
+            const freeOnline = Number(cap.free_online_now ?? 0);
+            const totalGlobalBytes = Number(cap.total_global_bytes ?? data.total_global_bytes ?? 0);
+
+            // Estado Clúster (Primario / Standby + leader_epoch)
+            const targetBadge = document.getElementById('auspexClusterTargetBadge');
+            const isStandby = Boolean(data.auspex_failover) || String(data.auspex_target || '').toLowerCase().includes('standby') || String(data.auspex_target || '').toLowerCase().includes('stb');
+            if (targetBadge) {
+                targetBadge.textContent = isStandby
+                    ? `STANDBY (${data.auspex_target || 'failover'})`
+                    : `PRIMARIO (${data.auspex_target || 'primary'})`;
+                targetBadge.className = isStandby
+                    ? 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35'
+                    : 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35';
+            }
+
+            const epochVal = data.leader_epoch ?? data.cluster?.leader_epoch ?? '--';
+            const epochBadge = document.getElementById('auspexLeaderEpochBadge');
+            if (epochBadge) epochBadge.textContent = `Epoch: ${epochVal}`;
+
+            const syncText = document.getElementById('auspexLastSyncText');
+            if (syncText) syncText.textContent = `Última sincronización: ${new Date().toLocaleTimeString()} · ${(data.servers || data.nodes || []).length} nodos reportados`;
+
+            // Semáforo visual
+            const card = document.getElementById('trafficLightCard');
+            const dotR = document.getElementById('tlDotRed');
+            const dotY = document.getElementById('tlDotYellow');
+            const dotG = document.getElementById('tlDotGreen');
+            const badge = document.getElementById('tlStatusBadge');
+            const headline = document.getElementById('tlHeadline');
+            const subtext = document.getElementById('tlSubtext');
+            const sellableEl = document.getElementById('metricVipSellable');
+            const progressBar = document.getElementById('metricVipProgressBar');
+
+            card.classList.remove('traffic-glow-green', 'traffic-glow-yellow', 'traffic-glow-red');
+            dotR.className = 'w-4 h-4 rounded-full bg-slate-800 border border-slate-700 transition-all';
+            dotY.className = 'w-4 h-4 rounded-full bg-slate-800 border border-slate-700 transition-all';
+            dotG.className = 'w-4 h-4 rounded-full bg-slate-800 border border-slate-700 transition-all';
+
+            if (light === 'GREEN') {
+                card.classList.add('traffic-glow-green');
+                dotG.className = 'w-4 h-4 rounded-full bg-emerald-400 shadow-lg shadow-emerald-400/70 pulse-dot';
+                badge.textContent = 'VERDE · ÓPTIMO';
+                badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+                headline.textContent = 'Capacidad Saludable — Seguro para vender cuentas VIP';
+                subtext.textContent = 'La flota VIP tiene margen suficiente bajo el límite seguro comercial.';
+                sellableEl.className = 'text-4xl font-extrabold text-emerald-400 font-mono block mt-1';
+                progressBar.className = 'h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-500';
+            } else if (light === 'YELLOW') {
+                card.classList.add('traffic-glow-yellow');
+                dotY.className = 'w-4 h-4 rounded-full bg-amber-400 shadow-lg shadow-amber-400/70 pulse-dot';
+                badge.textContent = 'ÁMBAR · PRECAUCIÓN';
+                badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/40';
+                headline.textContent = 'Ocupación Elevada — Planifica sumar un nuevo VPS VIP';
+                subtext.textContent = 'Superaste el 75% del límite seguro de venta. Puedes vender con cautela.';
+                sellableEl.className = 'text-4xl font-extrabold text-amber-400 font-mono block mt-1';
+                progressBar.className = 'h-full bg-gradient-to-r from-amber-500 to-yellow-400 rounded-full transition-all duration-500';
+            } else {
+                card.classList.add('traffic-glow-red');
+                dotR.className = 'w-4 h-4 rounded-full bg-rose-500 shadow-lg shadow-rose-500/70 pulse-dot';
+                badge.textContent = 'ROJO · CRÍTICO';
+                badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-rose-500/20 text-rose-300 border border-rose-500/40';
+                headline.textContent = 'Límite Alcanzado — Detén ventas VIP o agrega flota';
+                subtext.textContent = 'Ocupación >= 95% del límite seguro o sin capacidad VIP activa disponible.';
+                sellableEl.className = 'text-4xl font-extrabold text-rose-400 font-mono block mt-1';
+                progressBar.className = 'h-full bg-gradient-to-r from-rose-600 to-rose-400 rounded-full transition-all duration-500';
+            }
+
+            const pct = safeLimit > 0 ? Math.min(100, Math.round((vipSoldSlots / safeLimit) * 100)) : 100;
+            sellableEl.textContent = sellableAvail.toLocaleString();
+            document.getElementById('metricVipRatioLabel').textContent = `${vipSoldSlots.toLocaleString()} vendidos / ${safeLimit.toLocaleString()} límite seguro`;
+            document.getElementById('metricVipPctText').textContent = `${pct}%`;
+            progressBar.style.width = `${pct}%`;
+
+            // KPIs
+            document.getElementById('metricVipFleetCap').textContent = fleetCap.toLocaleString();
+            document.getElementById('metricVipSafeLimit').textContent = safeLimit.toLocaleString();
+            document.getElementById('metricVipActiveSold').textContent = `${vipActiveUsers.toLocaleString()} / ${vipSoldSlots.toLocaleString()}`;
+            document.getElementById('metricFreeActive').textContent = freeActive.toLocaleString();
+            document.getElementById('metricOnlineNow').textContent = `${vipOnline.toLocaleString()} / ${freeOnline.toLocaleString()}`;
+            document.getElementById('metricGlobalGb').textContent = formatBytesToGB(totalGlobalBytes);
+        }
+
+        async function triggerAuspexBackup() {
+            const btn = document.getElementById('btnAuspexBackupNow');
+            if (btn) btn.disabled = true;
+            try {
+                const { ok, status, data } = await auspexFetch('/api/admin/auspex/backup-now', {
+                    method: 'POST',
+                    body: JSON.stringify({})
+                });
+                if (status === 503) {
+                    showAdminToast(data?.error || 'Auspex Sync no disponible (503).', 'warning');
+                    return;
+                }
+                if (!ok) throw new Error(data?.error || 'Error disparando backup');
+                showAdminToast(data?.message || 'Backup cifrado enviado a Telegram correctamente.', 'success');
+            } catch (err) {
+                showAdminToast('Error en Backup Telegram: ' + err.message, 'error');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        // --------------------------------------------------------
+        // 8. AUSPEX SYNC: GESTIÓN DE FLOTA VPS
+        // --------------------------------------------------------
+        function getStatusBadgeHtml(statusRaw) {
+            const st = String(statusRaw || 'OFFLINE').toUpperCase();
+            const map = {
+                ONLINE: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+                SYNCING: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+                DRAINING: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
+                OFFLINE: 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+            };
+            const cls = map[st] || 'bg-slate-800 text-slate-300 border-slate-700';
+            return `<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${cls}">${escapeHtml(st)}</span>`;
+        }
+
+        function renderAuspexFleet(servers) {
+            const tbody = document.getElementById('auspexFleetTbody');
+            if (!tbody) return;
+            if (!Array.isArray(servers) || servers.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="7" class="p-6 text-center text-slate-500">No hay servidores registrados en Auspex Sync.</td></tr>';
+                return;
+            }
+
+            tbody.innerHTML = servers.map(s => {
+                const srvId = escapeHtml(s.server_id || s.id || '');
+                const host = escapeHtml(s.host || '—');
+                const tier = String(s.tier || 'FREE').toUpperCase();
+                const tierCls = tier === 'VIP'
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                    : 'bg-violet-500/15 text-violet-300 border-violet-500/35';
+                const onlineUsers = Number(s.online_users ?? 0);
+                const maxCap = Number(s.max_capacity ?? 0);
+                const cpuPct = s.cpu_pct !== undefined && s.cpu_pct !== null ? `${Number(s.cpu_pct).toFixed(1)}%` : '--';
+                const ramPct = s.ram_pct !== undefined && s.ram_pct !== null ? `${Number(s.ram_pct).toFixed(1)}%` : '--';
+                const version = escapeHtml(s.script_version || '—');
+                const catalogName = s.catalog_cfg?.name ? `<span class="text-[11px] text-slate-400 block">${escapeHtml(s.catalog_cfg.name)}</span>` : '';
+
+                return `
+                    <tr class="hover:bg-slate-900/50 transition">
+                        <td class="p-3.5">
+                            <span class="font-mono font-bold text-white block">${srvId}</span>
+                            <span class="font-mono text-[11px] text-cyan-400 block">${host}</span>
+                            ${catalogName}
+                        </td>
+                        <td class="p-3.5">
+                            <span class="px-2 py-0.5 rounded text-[10px] font-extrabold border ${tierCls}">${escapeHtml(tier)}</span>
+                        </td>
+                        <td class="p-3.5">${getStatusBadgeHtml(s.status)}</td>
+                        <td class="p-3.5 font-mono text-slate-200">${onlineUsers} / ${maxCap}</td>
+                        <td class="p-3.5 font-mono text-slate-300">${escapeHtml(cpuPct)} / ${escapeHtml(ramPct)}</td>
+                        <td class="p-3.5 font-mono text-slate-400">${version}</td>
+                        <td class="p-3.5 text-right">
+                            <div class="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                <button type="button" data-fleet-action="drain" data-server-id="${srvId}" class="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-amber-300 font-bold text-[11px] transition" title="Draining suave">
+                                    <i class="fa-solid fa-faucet-drip mr-1"></i>Drain
+                                </button>
+                                <button type="button" data-fleet-action="update" data-server-id="${srvId}" class="px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-500/30 text-cyan-300 font-bold text-[11px] transition" title="Actualizar Script">
+                                    <i class="fa-solid fa-cloud-arrow-down mr-1"></i>Update
+                                </button>
+                                <button type="button" data-fleet-action="delete" data-server-id="${srvId}" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500 border border-rose-500/30 text-rose-300 hover:text-white font-bold text-[11px] transition" title="Eliminar nodo">
+                                    <i class="fa-solid fa-trash"></i>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        async function submitAuspexCreateServer(e) {
+            e.preventDefault();
+            const btn = document.getElementById('btnAuspexAddSrv');
+            const serverId = document.getElementById('auspexSrvId').value.trim();
+            const tier = document.getElementById('auspexSrvTier').value;
+            const host = document.getElementById('auspexSrvHost').value.trim();
+            const maxCap = Number(document.getElementById('auspexSrvCap').value);
+            const countryCode = document.getElementById('auspexSrvCountry').value.trim().toUpperCase() || 'US';
+            const name = document.getElementById('auspexSrvName').value.trim() || serverId;
+
+            if (btn) btn.disabled = true;
+            try {
+                const { ok, status, data } = await auspexFetch('/api/admin/auspex/servers', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        server_id: serverId,
+                        tier,
+                        host,
+                        max_capacity: maxCap,
+                        catalog_cfg: {
+                            country_code: countryCode,
+                            name
+                        }
+                    })
+                });
+                if (status === 503) {
+                    showAdminToast(data?.error || 'Auspex Sync no disponible (503).', 'warning');
+                    return;
+                }
+                if (!ok) throw new Error(data?.error || 'Error registrando servidor VPS');
+
+                const envBox = document.getElementById('auspexOnboardingBox');
+                const envPre = document.getElementById('auspexOnboardingEnvPre');
+                const envContent = data?.onboarding_env || data?.env || JSON.stringify(data, null, 2);
+                if (envPre && envBox) {
+                    envPre.textContent = typeof envContent === 'string' ? envContent : JSON.stringify(envContent, null, 2);
+                    envBox.classList.remove('hidden');
+                }
+                document.getElementById('auspexAddServerForm').reset();
+                document.getElementById('auspexSrvCap').value = 150;
+                document.getElementById('auspexSrvCountry').value = 'AR';
+                showAdminToast(`VPS "${serverId}" registrado. Copia su .env para desplegar.`, 'success');
+                loadAuspexOverview();
+            } catch (err) {
+                showAdminToast('Error al registrar VPS: ' + err.message, 'error');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        function copyOnboardingEnv() {
+            const text = document.getElementById('auspexOnboardingEnvPre')?.textContent || '';
+            if (!text) return;
+            copyToClipboardSafe(text, 'Archivo .env copiado al portapapeles');
+        }
+
+        async function drainAuspexServer(serverId) {
+            const rawHours = prompt(`Draining suave para "${serverId}".\nIngresa las horas de drenado (default 48 h = 2 días):`, '48');
+            if (rawHours === null) return;
+            const hours = Number(rawHours);
+            if (!Number.isFinite(hours) || hours < 0 || hours > 720) {
+                showAdminToast('Ingresa un número válido entre 0 y 720 horas.', 'warning');
+                return;
+            }
+            try {
+                const { ok, status, data } = await auspexFetch(`/api/admin/auspex/servers/${encodeURIComponent(serverId)}/drain`, {
+                    method: 'POST',
+                    body: JSON.stringify({ drain_in_hours: hours })
+                });
+                if (status === 503) {
+                    showAdminToast(data?.error || 'Auspex Sync no disponible (503).', 'warning');
+                    return;
+                }
+                if (!ok) throw new Error(data?.error || 'Error iniciando drain');
+                showAdminToast(`Draining programado en "${serverId}" (${hours}h).`, 'success');
+                loadAuspexOverview();
+            } catch (err) {
+                showAdminToast('Error en Drain: ' + err.message, 'error');
+            }
+        }
+
+        async function updateAuspexServer(serverId) {
+            if (!confirm(`¿Ordenar actualización remota del script en "${serverId}"?`)) return;
+            try {
+                const { ok, status, data } = await auspexFetch(`/api/admin/auspex/servers/${encodeURIComponent(serverId)}/update`, {
+                    method: 'POST',
+                    body: JSON.stringify({})
+                });
+                if (status === 503) {
+                    showAdminToast(data?.error || 'Auspex Sync no disponible (503).', 'warning');
+                    return;
+                }
+                if (!ok) throw new Error(data?.error || 'Error solicitando actualización');
+                showAdminToast(`Actualización enviada a "${serverId}".`, 'success');
+                loadAuspexOverview();
+            } catch (err) {
+                showAdminToast('Error actualizando nodo: ' + err.message, 'error');
+            }
+        }
+
+        async function deleteAuspexServer(serverId) {
+            if (!confirm(`¿Eliminar permanentemente el servidor "${serverId}" de Auspex Sync? Esta acción no se puede deshacer.`)) return;
+            try {
+                const { ok, status, data } = await auspexFetch(`/api/admin/auspex/servers/${encodeURIComponent(serverId)}`, {
+                    method: 'DELETE'
+                });
+                if (status === 503) {
+                    showAdminToast(data?.error || 'Auspex Sync no disponible (503).', 'warning');
+                    return;
+                }
+                if (!ok) throw new Error(data?.error || 'Error eliminando servidor');
+                showAdminToast(`Servidor "${serverId}" eliminado de Auspex.`, 'success');
+                loadAuspexOverview();
+            } catch (err) {
+                showAdminToast('Error eliminando nodo: ' + err.message, 'error');
+            }
+        }
+
+        // --------------------------------------------------------
+        // 9. AUSPEX SYNC: USUARIOS VIP & MULTI-HWID
+        // --------------------------------------------------------
+        function toggleAuspexUserMode(mode) {
+            auspexUserCreateMode = mode === 'MULTI_HWID' ? 'MULTI_HWID' : 'USERPASS';
+            const btnUp = document.getElementById('btnModeUserpass');
+            const btnHw = document.getElementById('btnModeMultiHwid');
+            const fieldsUp = document.getElementById('auspexModeUserpassFields');
+            const fieldsHw = document.getElementById('auspexModeMultiHwidFields');
+
+            if (auspexUserCreateMode === 'USERPASS') {
+                btnUp.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 transition';
+                btnHw.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition';
+                fieldsUp.classList.remove('hidden');
+                fieldsHw.classList.add('hidden');
+            } else {
+                btnHw.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 transition';
+                btnUp.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition';
+                fieldsHw.classList.remove('hidden');
+                fieldsUp.classList.add('hidden');
+            }
+        }
+
+        function scheduleAuspexUsersSearch() {
+            clearTimeout(auspexSearchTimer);
+            auspexSearchTimer = setTimeout(() => loadAuspexUsers(), 280);
+        }
+
+        async function loadAuspexUsers() {
+            const tbody = document.getElementById('auspexUsersTbody');
+            const alertBox = document.getElementById('auspexUsersAlert');
+            const q = (document.getElementById('auspexUserSearchInput')?.value || '').trim();
+            const tier = (document.getElementById('auspexUserTierFilter')?.value || '').trim();
+
+            const params = new URLSearchParams();
+            if (q) params.set('q', q);
+            if (tier) params.set('tier', tier);
+            const qs = params.toString() ? `?${params.toString()}` : '';
+
+            try {
+                const { ok, status, data } = await auspexFetch(`/api/admin/auspex/users${qs}`);
+                if (status === 503 || data?.code === 'AUSPEX_NOT_CONFIGURED' || data?.code === 'AUSPEX_UNREACHABLE') {
+                    if (alertBox) {
+                        document.getElementById('auspexUsersAlertMsg').textContent = data?.error || 'Auspex Sync no está configurado (503).';
+                        alertBox.classList.remove('hidden');
+                    }
+                    if (tbody) {
+                        tbody.innerHTML = `<tr><td colspan="9" class="p-6 text-center text-amber-300/90">${escapeHtml(data?.error || 'Auspex Sync no disponible (503).')}</td></tr>`;
+                    }
+                    return;
+                }
+                if (!ok) throw new Error(data?.error || `Error HTTP ${status}`);
+                if (alertBox) alertBox.classList.add('hidden');
+
+                const users = Array.isArray(data) ? data : (data.users || data.items || []);
+                renderAuspexUsers(users);
+            } catch (err) {
+                if (tbody) {
+                    tbody.innerHTML = `<tr><td colspan="9" class="p-6 text-center text-rose-400">Error cargando usuarios: ${escapeHtml(err.message)}</td></tr>`;
+                }
+            }
+        }
+
+        function renderAuspexUsers(users) {
+            const tbody = document.getElementById('auspexUsersTbody');
+            if (!tbody) return;
+            if (!Array.isArray(users) || users.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="9" class="p-6 text-center text-slate-500">No se encontraron usuarios con esos filtros.</td></tr>';
+                return;
+            }
+
+            tbody.innerHTML = users.map(u => {
+                const userId = escapeHtml(u.id || u.user_id || u.username || u.hwid || '');
+                const identity = escapeHtml(u.username || u.hwid || '—');
+                const secondaryId = (u.username && u.hwid) ? `<span class="block text-[10px] text-slate-500 font-mono truncate max-w-[160px]" title="${escapeHtml(u.hwid)}">${escapeHtml(u.hwid)}</span>` : '';
+                const alias = escapeHtml(u.alias || '—');
+                const tier = String(u.tier || 'FREE').toUpperCase();
+                const authMode = escapeHtml(u.auth_mode || (u.hwid && !u.username ? 'HWID' : 'USERPASS'));
+                const status = String(u.status || 'ACTIVE').toUpperCase();
+                const statusCls = status === 'ACTIVE'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : (status === 'BANNED'
+                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                        : 'bg-amber-500/15 text-amber-300 border-amber-500/30');
+                const tierCls = tier === 'VIP'
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    : 'bg-slate-800 text-slate-300 border-slate-700';
+                const maxConn = Number(u.max_connections ?? 1);
+                const expiresStr = escapeHtml(formatDateShort(u.expires_at));
+                const consumedGb = escapeHtml(formatBytesToGB(u.total_bytes_used ?? 0));
+                const subIdRaw = u.subscription_id || '';
+                const subId = escapeHtml(subIdRaw || '—');
+
+                const renewBtn = subIdRaw
+                    ? `<button type="button" data-user-action="renew" data-sub-id="${escapeHtml(subIdRaw)}" data-label="${identity}" class="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 font-bold text-[11px] transition" title="Renovar suscripción">
+                           <i class="fa-solid fa-calendar-plus mr-1"></i>+30d
+                       </button>`
+                    : '';
+
+                return `
+                    <tr class="hover:bg-slate-900/50 transition">
+                        <td class="p-3.5 font-mono">
+                            <span class="font-bold text-white block">${identity}</span>
+                            ${secondaryId}
+                        </td>
+                        <td class="p-3.5 text-slate-300">${alias}</td>
+                        <td class="p-3.5">
+                            <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${tierCls}">${escapeHtml(tier)}</span>
+                            <span class="block text-[10px] text-slate-500 font-mono mt-1">${authMode}</span>
+                        </td>
+                        <td class="p-3.5">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusCls}">${escapeHtml(status)}</span>
+                        </td>
+                        <td class="p-3.5 font-mono text-slate-300">${maxConn}</td>
+                        <td class="p-3.5 font-mono text-[11px] text-slate-300">${expiresStr}</td>
+                        <td class="p-3.5 font-mono text-sky-300">${consumedGb}</td>
+                        <td class="p-3.5 font-mono text-[11px] text-slate-400">${subId}</td>
+                        <td class="p-3.5 text-right">
+                            <div class="inline-flex items-center justify-end gap-1.5">
+                                ${renewBtn}
+                                <button type="button" data-user-action="ban" data-user-id="${userId}" data-label="${identity}" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500 border border-rose-500/30 text-rose-300 hover:text-white font-bold text-[11px] transition" title="Banear en <15s">
+                                    <i class="fa-solid fa-ban mr-1"></i>Ban
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        async function submitAuspexCreateUser(e) {
+            e.preventDefault();
+            const btn = document.getElementById('btnAuspexCreateUser');
+            let payload = {};
+            let generatedPassword = '';
+
+            if (auspexUserCreateMode === 'USERPASS') {
+                const username = document.getElementById('auspexNewUsername').value.trim();
+                let password = document.getElementById('auspexNewPassword').value.trim();
+                const maxConnections = Number(document.getElementById('auspexNewMaxConn').value) || 2;
+                const days = Number(document.getElementById('auspexNewDaysUp').value) || 30;
+                const alias = document.getElementById('auspexNewAliasUp').value.trim();
+
+                if (!username) {
+                    showAdminToast('Ingresa un username válido (3-32 caracteres).', 'warning');
+                    return;
+                }
+                if (!password) {
+                    password = generateSecurePassword(12);
+                    generatedPassword = password;
+                }
+                payload = {
+                    username,
+                    password,
+                    max_connections: maxConnections,
+                    days,
+                    ...(alias ? { alias } : {})
+                };
+            } else {
+                const rawHwids = document.getElementById('auspexNewHwids').value || '';
+                const hwids = rawHwids
+                    .split(/\r?\n/)
+                    .map(h => h.trim())
+                    .filter(Boolean);
+                const days = Number(document.getElementById('auspexNewDaysHwid').value) || 30;
+                const alias = document.getElementById('auspexNewAliasHwid').value.trim();
+                const subId = document.getElementById('auspexNewSubId').value.trim();
+
+                if (hwids.length === 0) {
+                    showAdminToast('Ingresa al menos un HWID (uno por línea).', 'warning');
+                    return;
+                }
+                payload = {
+                    hwids,
+                    days,
+                    ...(alias ? { alias } : {}),
+                    ...(subId ? { subscription_id: subId } : {})
+                };
+            }
+
+            if (btn) btn.disabled = true;
+            try {
+                const { ok, status, data } = await auspexFetch('/api/admin/auspex/users', {
+                    method: 'POST',
+                    body: JSON.stringify(payload)
+                });
+                if (status === 503) {
+                    showAdminToast(data?.error || 'Auspex Sync no disponible (503).', 'warning');
+                    return;
+                }
+                if (!ok) throw new Error(data?.error || 'Error creando cuenta VIP');
+
+                const resultLines = [];
+                if (auspexUserCreateMode === 'USERPASS') {
+                    resultLines.push(`Modo: USERPASS`);
+                    resultLines.push(`Username: ${data?.user?.username || payload.username}`);
+                    resultLines.push(`Password: ${data?.password || generatedPassword || payload.password}`);
+                    resultLines.push(`Conexiones Máx: ${payload.max_connections}`);
+                } else {
+                    resultLines.push(`Modo: PAQUETE MULTI-HWID (${payload.hwids.length} dispositivos)`);
+                }
+                const subOut = data?.subscription_id || data?.user?.subscription_id || data?.subscription?.id || '';
+                if (subOut) resultLines.push(`Subscription ID: ${subOut}`);
+                if (data?.expires_at || data?.user?.expires_at) {
+                    resultLines.push(`Vencimiento: ${formatDateShort(data?.expires_at || data?.user?.expires_at)}`);
+                }
+
+                const box = document.getElementById('auspexUserCreatedBox');
+                const pre = document.getElementById('auspexUserCreatedPre');
+                if (pre && box) {
+                    pre.textContent = resultLines.join('\n');
+                    box.classList.remove('hidden');
+                }
+                document.getElementById('auspexCreateUserForm').reset();
+                document.getElementById('auspexNewMaxConn').value = 2;
+                document.getElementById('auspexNewDaysUp').value = 30;
+                document.getElementById('auspexNewDaysHwid').value = 30;
+                showAdminToast('Cuenta VIP creada y propagada en Auspex Sync.', 'success');
+                loadAuspexUsers();
+            } catch (err) {
+                showAdminToast('Error creando usuario VIP: ' + err.message, 'error');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        function copyAuspexCreatedResult() {
+            const text = document.getElementById('auspexUserCreatedPre')?.textContent || '';
+            if (!text) return;
+            copyToClipboardSafe(text, 'Credenciales copiadas al portapapeles');
+        }
+
+        async function renewAuspexSubscription(subId, label) {
+            const rawDays = prompt(`Renovar suscripción "${subId}" (${label}).\n¿Cuántos días deseas sumar?`, '30');
+            if (rawDays === null) return;
+            const days = Number(rawDays);
+            if (!Number.isInteger(days) || days < 1 || days > 3650) {
+                showAdminToast('Ingresa un entero válido entre 1 y 3650 días.', 'warning');
+                return;
+            }
+            try {
+                const { ok, status, data } = await auspexFetch(`/api/admin/auspex/subscriptions/${encodeURIComponent(subId)}/renew`, {
+                    method: 'POST',
+                    body: JSON.stringify({ days })
+                });
+                if (status === 503) {
+                    showAdminToast(data?.error || 'Auspex Sync no disponible (503).', 'warning');
+                    return;
+                }
+                if (!ok) throw new Error(data?.error || 'Error renovando suscripción');
+                showAdminToast(`Suscripción "${subId}" renovada +${days} días.`, 'success');
+                loadAuspexUsers();
+            } catch (err) {
+                showAdminToast('Error al renovar: ' + err.message, 'error');
+            }
+        }
+
+        async function banAuspexUser(userId, label) {
+            if (!confirm(`¿Banear inmediatamente (<15s) al usuario "${label}"?`)) return;
+            const reason = prompt('Motivo del baneo (opcional):', 'Incumplimiento de términos') || '';
+            try {
+                const { ok, status, data } = await auspexFetch(`/api/admin/auspex/users/${encodeURIComponent(userId)}/ban`, {
+                    method: 'POST',
+                    body: JSON.stringify(reason.trim() ? { reason: reason.trim() } : {})
+                });
+                if (status === 503) {
+                    showAdminToast(data?.error || 'Auspex Sync no disponible (503).', 'warning');
+                    return;
+                }
+                if (!ok) throw new Error(data?.error || 'Error baneando usuario');
+                showAdminToast(`Usuario "${label}" baneado (propagación <15s).`, 'success');
+                loadAuspexUsers();
+            } catch (err) {
+                showAdminToast('Error al banear: ' + err.message, 'error');
+            }
+        }
+
+        // --------------------------------------------------------
+        // 10. AUSPEX SYNC: SWITCHES GLOBALES EN CALIENTE
+        // --------------------------------------------------------
+        function populateAuspexSettingsForm(settings) {
+            if (!settings || typeof settings !== 'object') return;
+            const gbEl = document.getElementById('auspexSetFreeGbLimit');
+            const minEl = document.getElementById('auspexSetAdMinutes');
+            const mbEl = document.getElementById('auspexSetAdMb');
+            const tankEl = document.getElementById('auspexSetTankMax');
+            const annEl = document.getElementById('auspexSetAnnouncement');
+
+            if (gbEl && settings.free_gb_limit_enabled !== undefined) {
+                gbEl.checked = Boolean(settings.free_gb_limit_enabled);
+            }
+            if (minEl && settings.free_ad_reward_minutes !== undefined) {
+                minEl.value = Number(settings.free_ad_reward_minutes);
+            }
+            if (mbEl && settings.free_ad_reward_mb !== undefined) {
+                mbEl.value = Number(settings.free_ad_reward_mb);
+            }
+            if (tankEl && settings.free_tank_max_minutes !== undefined) {
+                tankEl.value = Number(settings.free_tank_max_minutes);
+            }
+            if (annEl && settings.announcement !== undefined) {
+                annEl.value = settings.announcement === null
+                    ? ''
+                    : (typeof settings.announcement === 'string' ? settings.announcement : JSON.stringify(settings.announcement));
+            }
+        }
+
+        async function submitAuspexSettings(e) {
+            e.preventDefault();
+            const btn = document.getElementById('btnSaveAuspexSettings');
+            const annRaw = document.getElementById('auspexSetAnnouncement').value.trim();
+
+            const payload = {
+                free_gb_limit_enabled: Boolean(document.getElementById('auspexSetFreeGbLimit').checked),
+                free_ad_reward_minutes: Number(document.getElementById('auspexSetAdMinutes').value),
+                free_ad_reward_mb: Number(document.getElementById('auspexSetAdMb').value),
+                free_tank_max_minutes: Number(document.getElementById('auspexSetTankMax').value),
+                announcement: annRaw === '' ? null : annRaw
+            };
+
+            if (btn) btn.disabled = true;
+            try {
+                const { ok, status, data } = await auspexFetch('/api/admin/auspex/settings', {
+                    method: 'PATCH',
+                    body: JSON.stringify(payload)
+                });
+                if (status === 503) {
+                    showAdminToast(data?.error || 'Auspex Sync no disponible (503).', 'warning');
+                    return;
+                }
+                if (!ok) throw new Error(data?.error || 'Error guardando switches en caliente');
+                showAdminToast('Switches globales guardados en caliente.', 'success');
+            } catch (err) {
+                showAdminToast('Error guardando configuración Auspex: ' + err.message, 'error');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        // --------------------------------------------------------
+        // 11. PLANES PARA RESELLERS & CHYTAPAY
+        // --------------------------------------------------------
+        function copyChytapayWebhookUrl() {
+            const url = `${window.location.origin}/api/webhooks/chytapay`;
+            copyToClipboardSafe(url, 'URL de webhook ChytaPay copiada');
+        }
+
+        async function loadResellerPlans() {
+            const tbody = document.getElementById('resellerPlansTbody');
+            try {
+                const { ok, data } = await auspexFetch('/api/admin/reseller-plans');
+                if (!ok || !data.success) throw new Error(data?.error || 'Error cargando planes');
+                resellerPlansCache = data.plans || [];
+                renderResellerPlans(resellerPlansCache);
+            } catch (err) {
+                if (tbody) {
+                    tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-rose-400">Error: ${escapeHtml(err.message)}</td></tr>`;
+                }
+            }
+        }
+
+        function renderResellerPlans(plans) {
+            const tbody = document.getElementById('resellerPlansTbody');
+            if (!tbody) return;
+            if (!Array.isArray(plans) || plans.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="8" class="p-6 text-center text-slate-500">Aún no hay planes para resellers creados.</td></tr>';
+                return;
+            }
+
+            tbody.innerHTML = plans.map(p => {
+                const id = Number(p.id);
+                const tier = String(p.tier || 'VIP').toUpperCase();
+                const tierCls = tier === 'VIP'
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    : 'bg-violet-500/15 text-violet-300 border-violet-500/30';
+                const isActive = Boolean(p.is_active);
+                const statusCls = isActive
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-slate-800 text-slate-400 border-slate-700';
+
+                return `
+                    <tr class="hover:bg-slate-900/50 transition">
+                        <td class="p-3.5 font-bold text-white">${escapeHtml(p.name)}</td>
+                        <td class="p-3.5">
+                            <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${tierCls}">${escapeHtml(tier)}</span>
+                        </td>
+                        <td class="p-3.5 font-mono text-slate-200">${Number(p.max_slots) || 0}</td>
+                        <td class="p-3.5 font-mono text-slate-300">${Number(p.duration_days) || 0} d</td>
+                        <td class="p-3.5 font-mono text-emerald-300">$${Number(p.price_ars || 0).toLocaleString()}</td>
+                        <td class="p-3.5 font-mono text-cyan-300">US$${Number(p.price_usd || 0).toFixed(2)}</td>
+                        <td class="p-3.5">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusCls}">${isActive ? 'ACTIVO' : 'INACTIVO'}</span>
+                        </td>
+                        <td class="p-3.5 text-right">
+                            <div class="inline-flex items-center justify-end gap-1.5">
+                                <button type="button" data-plan-action="edit" data-plan-id="${id}" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] transition" title="Editar plan">
+                                    <i class="fa-solid fa-pen"></i>
+                                </button>
+                                <button type="button" data-plan-action="delete" data-plan-id="${id}" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white font-bold text-[11px] transition" title="Eliminar plan">
+                                    <i class="fa-solid fa-trash"></i>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        function startEditResellerPlan(planId) {
+            const plan = resellerPlansCache.find(p => Number(p.id) === Number(planId));
+            if (!plan) return;
+            document.getElementById('planEditId').value = String(plan.id);
+            document.getElementById('planName').value = plan.name || '';
+            document.getElementById('planTier').value = plan.tier || 'VIP';
+            document.getElementById('planMaxSlots').value = Number(plan.max_slots) || 10;
+            document.getElementById('planDurationDays').value = Number(plan.duration_days) || 30;
+            document.getElementById('planPriceArs').value = Number(plan.price_ars) || 0;
+            document.getElementById('planPriceUsd').value = Number(plan.price_usd) || 0;
+            document.getElementById('planIsActive').checked = Boolean(plan.is_active);
+            document.getElementById('resellerPlanFormTitle').innerHTML = `<i class="fa-solid fa-pen-to-square text-cyan-400"></i> <span>Editando Plan #${Number(plan.id)}</span>`;
+            document.getElementById('btnSaveResellerPlanText').textContent = 'Guardar Cambios';
+            document.getElementById('btnCancelPlanEdit').classList.remove('hidden');
+            document.getElementById('planName').focus();
+        }
+
+        function resetResellerPlanForm() {
+            document.getElementById('resellerPlanForm').reset();
+            document.getElementById('planEditId').value = '';
+            document.getElementById('planTier').value = 'VIP';
+            document.getElementById('planMaxSlots').value = 20;
+            document.getElementById('planDurationDays').value = 30;
+            document.getElementById('planPriceArs').value = 15000;
+            document.getElementById('planPriceUsd').value = 15;
+            document.getElementById('planIsActive').checked = true;
+            document.getElementById('resellerPlanFormTitle').innerHTML = '<i class="fa-solid fa-tags text-emerald-400"></i> <span>Nuevo Plan para Resellers</span>';
+            document.getElementById('btnSaveResellerPlanText').textContent = 'Crear Plan';
+            document.getElementById('btnCancelPlanEdit').classList.add('hidden');
+        }
+
+        async function submitResellerPlan(e) {
+            e.preventDefault();
+            const btn = document.getElementById('btnSaveResellerPlan');
+            const editId = document.getElementById('planEditId').value.trim();
+
+            const payload = {
+                name: document.getElementById('planName').value.trim(),
+                tier: document.getElementById('planTier').value,
+                max_slots: Number(document.getElementById('planMaxSlots').value),
+                duration_days: Number(document.getElementById('planDurationDays').value),
+                price_ars: Number(document.getElementById('planPriceArs').value),
+                price_usd: Number(document.getElementById('planPriceUsd').value),
+                is_active: document.getElementById('planIsActive').checked ? 1 : 0
+            };
+
+            if (btn) btn.disabled = true;
+            try {
+                const url = editId
+                    ? `/api/admin/reseller-plans/${encodeURIComponent(editId)}`
+                    : '/api/admin/reseller-plans';
+                const method = editId ? 'PUT' : 'POST';
+                const { ok, data } = await auspexFetch(url, {
+                    method,
+                    body: JSON.stringify(payload)
+                });
+                if (!ok) throw new Error(data?.error || 'Error guardando plan reseller');
+
+                showAdminToast(editId ? 'Plan reseller actualizado.' : 'Plan reseller creado.', 'success');
+                resetResellerPlanForm();
+                loadResellerPlans();
+            } catch (err) {
+                showAdminToast('Error guardando plan: ' + err.message, 'error');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        async function deleteResellerPlan(planId) {
+            const plan = resellerPlansCache.find(p => Number(p.id) === Number(planId));
+            const label = plan ? plan.name : `#${planId}`;
+            if (!confirm(`¿Eliminar el plan reseller "${label}"?`)) return;
+            try {
+                const { ok, data } = await auspexFetch(`/api/admin/reseller-plans/${encodeURIComponent(planId)}`, {
+                    method: 'DELETE'
+                });
+                if (!ok) throw new Error(data?.error || 'Error eliminando plan');
+                showAdminToast(`Plan "${label}" eliminado.`, 'success');
+                if (document.getElementById('planEditId').value === String(planId)) {
+                    resetResellerPlanForm();
+                }
+                loadResellerPlans();
+            } catch (err) {
+                showAdminToast('Error eliminando plan: ' + err.message, 'error');
+            }
+        }
+
+        // Delegación segura de eventos para tablas dinámicas (sin inyección en onclick)
+        document.addEventListener('click', (event) => {
+            const publicBtn = event.target.closest('[data-public-action]');
+            if (publicBtn) {
+                const action = publicBtn.getAttribute('data-public-action');
+                if (action === 'open-create') {
+                    openCreateModal(publicBtn.getAttribute('data-server-id') || '');
+                }
+                return;
+            }
+
+            const legacySrvBtn = event.target.closest('[data-legacy-server-action]');
+            if (legacySrvBtn) {
+                const action = legacySrvBtn.getAttribute('data-legacy-server-action');
+                const serverId = legacySrvBtn.getAttribute('data-server-id') || '';
+                if (action === 'ping') pingServer(serverId);
+                else if (action === 'delete') deleteServer(serverId, legacySrvBtn.getAttribute('data-server-name') || '');
+                return;
+            }
+
+            const legacyAccBtn = event.target.closest('[data-legacy-account-action]');
+            if (legacyAccBtn) {
+                const action = legacyAccBtn.getAttribute('data-legacy-account-action');
+                if (action === 'delete') {
+                    deleteAccount(
+                        legacyAccBtn.getAttribute('data-account-id') || '',
+                        legacyAccBtn.getAttribute('data-account-user') || ''
+                    );
+                }
+                return;
+            }
+
+            const fleetBtn = event.target.closest('[data-fleet-action]');
+            if (fleetBtn) {
+                const action = fleetBtn.getAttribute('data-fleet-action');
+                const serverId = fleetBtn.getAttribute('data-server-id') || '';
+                if (action === 'drain') drainAuspexServer(serverId);
+                else if (action === 'update') updateAuspexServer(serverId);
+                else if (action === 'delete') deleteAuspexServer(serverId);
+                return;
+            }
+
+            const userBtn = event.target.closest('[data-user-action]');
+            if (userBtn) {
+                const action = userBtn.getAttribute('data-user-action');
+                const label = userBtn.getAttribute('data-label') || '';
+                if (action === 'renew') {
+                    renewAuspexSubscription(userBtn.getAttribute('data-sub-id') || '', label);
+                } else if (action === 'ban') {
+                    banAuspexUser(userBtn.getAttribute('data-user-id') || '', label);
+                }
+                return;
+            }
+
+            const planBtn = event.target.closest('[data-plan-action]');
+            if (planBtn) {
+                const action = planBtn.getAttribute('data-plan-action');
+                const planId = Number(planBtn.getAttribute('data-plan-id'));
+                if (action === 'edit') startEditResellerPlan(planId);
+                else if (action === 'delete') deleteResellerPlan(planId);
+            }
+        });
     </script>
 </body>
 </html>

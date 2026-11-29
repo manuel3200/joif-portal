@@ -5,13 +5,39 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const sqlite3 = require('sqlite3').verbose();
 
+const SCRYPT_KEYLEN = 64;
+
+function hashAdminPassword(password) {
+  if (typeof password !== 'string' || password.length < 8) {
+    throw new Error('La contraseña de administrador debe tener al menos 8 caracteres.');
+  }
+  const saltHex = crypto.randomBytes(16).toString('hex');
+  const hashHex = crypto.scryptSync(password, saltHex, SCRYPT_KEYLEN).toString('hex');
+  return `scrypt$${saltHex}$${hashHex}`;
+}
+
+function verifyAdminPassword(password, storedHash) {
+  if (typeof password !== 'string' || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, saltHex, hashHex] = parts;
+  if (!saltHex || !hashHex || hashHex.length % 2 !== 0) return false;
+  try {
+    const expectedBuf = Buffer.from(hashHex, 'hex');
+    const derivedBuf = crypto.scryptSync(password, saltHex, expectedBuf.length);
+    if (derivedBuf.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+  } catch {
+    return false;
+  }
+}
+
 function createDatabase(options = {}) {
   const dbPath = options.dbPath || process.env.DATA_PATH || process.env.DB_PATH || path.resolve(__dirname, 'portal.sqlite');
   const dbDir = path.dirname(dbPath);
   if (!fs.existsSync(dbDir)) {
     fs.mkdirSync(dbDir, { recursive: true });
   }
-  const isFirstRun = !fs.existsSync(dbPath);
 
   const db = new sqlite3.Database(dbPath);
   db.run('PRAGMA journal_mode = WAL;');
@@ -102,6 +128,31 @@ function createDatabase(options = {}) {
       );
     `);
 
+    await query(`
+      CREATE TABLE IF NOT EXISTS webhook_events (
+        provider TEXT NOT NULL,
+        event_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        payload_hash TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (provider, event_id)
+      );
+    `);
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS reseller_plans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        tier TEXT NOT NULL DEFAULT 'VIP',
+        max_slots INTEGER NOT NULL DEFAULT 10,
+        duration_days INTEGER NOT NULL DEFAULT 30,
+        price_ars REAL NOT NULL DEFAULT 0,
+        price_usd REAL NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
     // Sembrar API Key por defecto si no existe
     const keysCount = await query("SELECT COUNT(*) as count FROM api_keys");
     if (!keysCount.rows[0]?.count) {
@@ -109,9 +160,31 @@ function createDatabase(options = {}) {
       await query("INSERT INTO api_keys (key_token, name) VALUES (?, 'Token Principal JOIF Reseller')", [initialKey]);
     }
 
-    // Sembrar configuraciones por defecto
+    // Inicializar hash scrypt de contraseña admin si se proveyó por options o env y aún no existe
+    const initialAdminPassword = options.adminPassword || process.env.ADMIN_PASSWORD;
+    const existingAdminHash = await query("SELECT value FROM admin_config WHERE key = 'admin_password_hash'");
+    if (existingAdminHash.rowCount === 0 && typeof initialAdminPassword === 'string' && initialAdminPassword.length >= 8) {
+      const hashed = hashAdminPassword(initialAdminPassword);
+      await query("INSERT INTO admin_config (key, value) VALUES ('admin_password_hash', ?)", [hashed]);
+      await query("DELETE FROM admin_config WHERE key = 'admin_password'");
+    }
+
+    // Persistir JWT_SECRET seguro (>= 32 bytes / 64 hex chars) en admin_config si no se pasó por options/env
+    const providedJwtSecret = options.jwtSecret || process.env.JWT_SECRET;
+    const hasValidExternalJwt = typeof providedJwtSecret === 'string' && Buffer.byteLength(providedJwtSecret, 'utf8') >= 32;
+    if (!hasValidExternalJwt) {
+      const existingJwt = await query("SELECT value FROM admin_config WHERE key = 'jwt_secret'");
+      if (existingJwt.rowCount === 0 || Buffer.byteLength(existingJwt.rows[0]?.value || '', 'utf8') < 32) {
+        const generatedSecret = crypto.randomBytes(32).toString('hex');
+        await query(`
+          INSERT INTO admin_config (key, value) VALUES ('jwt_secret', ?)
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        `, [generatedSecret]);
+      }
+    }
+
+    // Sembrar configuraciones por defecto (sin admin_password en texto plano)
     const defaultConfigs = [
-      { key: 'admin_password', value: 'Admin12345!' },
       { key: 'reseller_api_enabled', value: 'true' },
       { key: 'reseller_limit_gb', value: 'true' },
       { key: 'default_account_duration_days', value: '2' },
@@ -144,4 +217,8 @@ function createDatabase(options = {}) {
   };
 }
 
-module.exports = { createDatabase };
+module.exports = {
+  createDatabase,
+  hashAdminPassword,
+  verifyAdminPassword
+};
