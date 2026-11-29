@@ -22,6 +22,7 @@ services:
       - JWT_SECRET=${JWT_SECRET:-}
       - CAPTCHA_SECRET=${CAPTCHA_SECRET:-}
       - AUSPEX_API_URL=${AUSPEX_API_URL:-https://sync.joif.net}
+      - AUSPEX_PRIMARY_URL=${AUSPEX_PRIMARY_URL:-${AUSPEX_API_URL:-https://sync.joif.net}}
       - AUSPEX_STANDBY_URL=${AUSPEX_STANDBY_URL:-https://sync-stb.joif.net}
       - AUSPEX_ADMIN_SECRET=${AUSPEX_ADMIN_SECRET:-}
       - CHYTAPAY_WEBHOOK_SECRET=${CHYTAPAY_WEBHOOK_SECRET:-}
