@@ -574,9 +574,14 @@
                                 <h3 class="text-base font-bold text-white">Nodos de la Flota Auspex</h3>
                                 <p class="text-xs text-slate-400">Estado en tiempo real, carga de CPU/RAM, versión de script y mantenimiento sin cortes.</p>
                             </div>
-                            <button onclick="loadAuspexOverview()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition self-start sm:self-auto">
-                                <i class="fa-solid fa-arrows-rotate mr-1"></i> Refrescar Flota
-                            </button>
+                            <div class="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                                <button onclick="triggerAuspexPublishCatalog()" id="btnAuspexPublishCatalog" class="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-xs font-bold border border-cyan-500/35 transition">
+                                    <i class="fa-solid fa-cloud-arrow-up mr-1"></i> Sincronizar Catálogo App
+                                </button>
+                                <button onclick="loadAuspexOverview()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition">
+                                    <i class="fa-solid fa-arrows-rotate mr-1"></i> Refrescar Flota
+                                </button>
+                            </div>
                         </div>
 
                         <div class="card-glass rounded-2xl border border-slate-800 overflow-x-auto">
@@ -2807,6 +2812,41 @@
                 showAdminToast(data?.message || 'Backup cifrado enviado a Telegram correctamente.', 'success');
             } catch (err) {
                 showAdminToast('Error en Backup Telegram: ' + err.message, 'error');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        async function triggerAuspexPublishCatalog() {
+            const btn = document.getElementById('btnAuspexPublishCatalog');
+            if (btn) btn.disabled = true;
+            try {
+                const { ok, status, data } = await auspexFetch('/api/admin/auspex/publish-catalog', {
+                    method: 'POST',
+                    body: JSON.stringify({})
+                });
+                if (status === 503) {
+                    showAdminToast(data?.error || 'Auspex Sync no disponible (503).', 'warning');
+                    return;
+                }
+                if (!ok) {
+                    const msg = data?.error || `Error HTTP ${status}`;
+                    showAdminToast(`Error al sincronizar catálogo (HTTP ${status}): ${msg}`, 'error');
+                    return;
+                }
+                if (data?.published) {
+                    const count = Number(data?.serversCount ?? 0);
+                    const nodeLabel = count === 1 ? '1 nodo' : `${count} nodos`;
+                    const suffix = data?.simulated ? ' [simulado]' : '';
+                    showAdminToast(`Catálogo sincronizado con api.joif.net (${nodeLabel})${suffix}`, 'success');
+                } else {
+                    const detail = data?.skipped
+                        ? data.skipped
+                        : (data?.status ? `HTTP ${data.status}` : 'publicación rechazada');
+                    showAdminToast(`No se pudo publicar el catálogo en api.joif.net (${detail}).`, 'warning');
+                }
+            } catch (err) {
+                showAdminToast('Error sincronizando catálogo: ' + err.message, 'error');
             } finally {
                 if (btn) btn.disabled = false;
             }

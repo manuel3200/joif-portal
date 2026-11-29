@@ -620,6 +620,10 @@ test('Auspex Sync Integration, Failover, Traffic Light, ChytaPay Webhook & Resel
       return { ok: true, status: 200, json: async () => ({ ok: true, backup_id: 'bkp_2026' }) };
     }
 
+    if (parsed.pathname === '/api/v1/admin/publish-catalog' && opts.method === 'POST') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, published: true, status: 200, serversCount: 2 }) };
+    }
+
     return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
   };
 
@@ -810,6 +814,17 @@ test('Auspex Sync Integration, Failover, Traffic Light, ChytaPay Webhook & Resel
     assert.equal(bkpRes.status, 200);
     const bkpData = await bkpRes.json();
     assert.equal(bkpData.backup_id, 'bkp_2026');
+
+    // POST /publish-catalog
+    const pubRes = await fetch(`${serverHandle.url}/api/admin/auspex/publish-catalog`, {
+      method: 'POST',
+      headers: adminHeaders
+    });
+    assert.equal(pubRes.status, 200);
+    const pubData = await pubRes.json();
+    assert.equal(pubData.ok, true);
+    assert.equal(pubData.published, true);
+    assert.equal(pubData.serversCount, 2);
   });
 
   await t.test('3. Webhook ChytaPay: firma válida, inválida (401), replay (401) e idempotencia', async () => {

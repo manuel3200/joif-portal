@@ -1502,6 +1502,16 @@ function createApp(options = {}) {
     }
   });
 
+  // 12. Forzar publicación del catálogo público hacia api.joif.net desde Auspex
+  app.post('/api/admin/auspex/publish-catalog', requireAdmin, async (req, res) => {
+    try {
+      const result = await auspexClient.request('POST', '/api/v1/admin/publish-catalog', {});
+      return res.status(result.status).json(result.data);
+    } catch (err) {
+      return handleAuspexError(res, 'AUSPEX_PUBLISH_CATALOG', err);
+    }
+  });
+
   // ==========================================
   // CRUD DE PLANES RESELLER (ADMIN)
   // ==========================================
