@@ -4,6 +4,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>JOIF Cloud | Free SSH & WebSocket VPN</title>
+    <script>
+        (function () {
+            const host = (window.location.hostname || '').toLowerCase();
+            const isAdminDomain = host === 'panel.joif.net' || host.startsWith('panel.') || host.startsWith('admin.');
+            window.__IS_ADMIN_DOMAIN__ = isAdminDomain;
+            if (isAdminDomain) {
+                document.documentElement.classList.add('admin-domain-mode');
+                document.title = 'JOIF VPN — Panel de Control Total';
+            }
+        })();
+    </script>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
@@ -122,6 +133,15 @@
             box-shadow: 0 0 40px -12px rgba(244, 63, 94, 0.35);
             border-color: rgba(244, 63, 94, 0.45);
         }
+        /* Modo dominio de administración (panel.* / admin.*): ocultar portal público sin parpadeo */
+        html.admin-domain-mode #publicApp,
+        html.admin-domain-mode .public-only-control,
+        html.admin-domain-mode #adminLoginCloseBtn {
+            display: none !important;
+        }
+        html.admin-domain-mode #adminLoginModal {
+            background: radial-gradient(circle at top, rgba(6, 182, 212, 0.14), transparent 55%), #0b0f19;
+        }
     </style>
 </head>
 <body class="min-h-screen flex flex-col antialiased selection:bg-emerald-500 selection:text-white">
@@ -233,11 +253,11 @@
                             <i class="fa-solid fa-cloud"></i>
                         </div>
                         <div>
-                            <h2 class="font-bold text-white text-sm leading-tight tracking-tight">JOIF Cloud</h2>
-                            <span class="text-[10px] text-cyan-400 font-medium block">PANEL DE CONTROL</span>
+                            <h2 id="adminBrandTitle" class="font-bold text-white text-sm leading-tight tracking-tight">JOIF Cloud</h2>
+                            <span id="adminBrandSubtitle" class="text-[10px] text-cyan-400 font-medium block">PANEL DE CONTROL</span>
                         </div>
                     </div>
-                    <button onclick="showPublicView()" class="md:hidden text-slate-400 hover:text-white">
+                    <button onclick="showPublicView()" class="public-only-control md:hidden text-slate-400 hover:text-white">
                         <i class="fa-solid fa-xmark text-lg"></i>
                     </button>
                 </div>
@@ -308,7 +328,7 @@
 
             <!-- Bottom User & Exit -->
             <div class="p-4 border-t border-slate-800/80 space-y-2">
-                <button onclick="showPublicView()" class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-900 transition">
+                <button onclick="showPublicView()" class="public-only-control w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-900 transition">
                     <span class="flex items-center gap-2">
                         <i class="fa-solid fa-arrow-up-right-from-square text-emerald-400"></i>
                         Ver Portal Público
@@ -1448,15 +1468,15 @@
     <!-- ======================================================== -->
     <div id="adminLoginModal" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-md hidden flex items-center justify-center p-4">
         <div class="card-glass w-full max-w-sm rounded-2xl p-6 border border-slate-700 shadow-2xl relative animate-in zoom-in duration-200">
-            <button onclick="closeAdminLoginModal()" class="absolute right-4 top-4 text-slate-400 hover:text-white text-lg">
+            <button id="adminLoginCloseBtn" onclick="closeAdminLoginModal()" class="absolute right-4 top-4 text-slate-400 hover:text-white text-lg">
                 <i class="fa-solid fa-xmark"></i>
             </button>
             <div class="text-center mb-5">
                 <div class="w-12 h-12 bg-orange-500/20 text-orange-400 border border-orange-500/30 rounded-xl flex items-center justify-center mx-auto mb-3 text-xl">
                     <i class="fa-solid fa-shield-halved"></i>
                 </div>
-                <h3 class="text-base font-bold text-white">Panel de Control Clúster</h3>
-                <p class="text-xs text-slate-400 mt-1">Ingresa tu contraseña maestra de administrador.</p>
+                <h3 id="adminLoginTitle" class="text-base font-bold text-white">Panel de Control Clúster</h3>
+                <p id="adminLoginSubtitle" class="text-xs text-slate-400 mt-1">Ingresa tu contraseña maestra de administrador.</p>
             </div>
             <form onsubmit="handleAdminLogin(event)" class="space-y-4">
                 <input type="password" id="adminPasswordInput" required placeholder="Contraseña de Administrador" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none focus:border-orange-500">
@@ -1643,13 +1663,38 @@
             }
         }
 
+        function isAdminDomainMode() {
+            if (typeof window.__IS_ADMIN_DOMAIN__ === 'boolean') {
+                return window.__IS_ADMIN_DOMAIN__;
+            }
+            const host = (window.location.hostname || '').toLowerCase();
+            return host === 'panel.joif.net' || host.startsWith('panel.') || host.startsWith('admin.');
+        }
+
+        function isJwtTokenStructurallyValid(token) {
+            if (!token || typeof token !== 'string') return false;
+            const parts = token.split('.');
+            if (parts.length !== 3) return false;
+            try {
+                const payloadB64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+                const padded = payloadB64.padEnd(payloadB64.length + ((4 - (payloadB64.length % 4)) % 4), '=');
+                const payload = JSON.parse(atob(padded));
+                if (payload && typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now()) {
+                    return false;
+                }
+                return true;
+            } catch {
+                return false;
+            }
+        }
+
         async function loadPublicConfig() {
             try {
                 const res = await fetch('/api/public/config');
                 const data = await res.json();
                 if (data.success) {
                     portalPublicConfig = data;
-                    if (data.site_title) {
+                    if (data.site_title && !isAdminDomainMode()) {
                         document.title = `${data.site_title} - Servidores SSH & WebSocket Gratuitos`;
                     }
                 }
@@ -1657,6 +1702,26 @@
         }
 
         document.addEventListener('DOMContentLoaded', () => {
+            if (isAdminDomainMode()) {
+                document.title = 'JOIF VPN — Panel de Control Total';
+                const brandTitle = document.getElementById('adminBrandTitle');
+                const brandSubtitle = document.getElementById('adminBrandSubtitle');
+                const loginTitle = document.getElementById('adminLoginTitle');
+                if (brandTitle) brandTitle.textContent = 'JOIF VPN';
+                if (brandSubtitle) brandSubtitle.textContent = 'PANEL DE CONTROL TOTAL';
+                if (loginTitle) loginTitle.textContent = 'JOIF VPN — Panel de Control Total';
+
+                if (adminToken && isJwtTokenStructurallyValid(adminToken)) {
+                    showAdminView();
+                } else {
+                    adminToken = '';
+                    localStorage.removeItem('mivpn_admin_token');
+                    document.getElementById('adminApp').classList.add('hidden');
+                    openAdminLoginModal();
+                }
+                return;
+            }
+
             loadPublicConfig();
             loadServers();
 
@@ -1949,6 +2014,7 @@
         }
 
         function closeAdminLoginModal() {
+            if (isAdminDomainMode() && !adminToken) return;
             document.getElementById('adminLoginModal').classList.add('hidden');
         }
 
@@ -1989,6 +2055,15 @@
         }
 
         function showPublicView() {
+            if (isAdminDomainMode()) {
+                if (adminToken && isJwtTokenStructurallyValid(adminToken)) {
+                    showAdminView();
+                } else {
+                    document.getElementById('adminApp').classList.add('hidden');
+                    openAdminLoginModal();
+                }
+                return;
+            }
             document.getElementById('adminApp').classList.add('hidden');
             document.getElementById('publicApp').classList.remove('hidden');
             window.location.hash = '';
@@ -1998,6 +2073,11 @@
         function adminLogout() {
             adminToken = '';
             localStorage.removeItem('mivpn_admin_token');
+            if (isAdminDomainMode()) {
+                document.getElementById('adminApp').classList.add('hidden');
+                openAdminLoginModal();
+                return;
+            }
             showPublicView();
         }
 
@@ -2058,6 +2138,10 @@
                 const res = await fetch('/api/admin/settings', {
                     headers: { Authorization: `Bearer ${adminToken}` }
                 });
+                if (res.status === 401 || res.status === 403) {
+                    adminLogout();
+                    return;
+                }
                 const data = await res.json();
                 if (data.success) {
                     currentSettings = data.configs;
