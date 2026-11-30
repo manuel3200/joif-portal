@@ -8,9 +8,11 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const http = require('node:http');
 
-const { createApp, getClientIpFromRequest, isTrustedProxyIp, computeTrafficLight } = require('./server');
+const { createApp, getClientIpFromRequest, isTrustedProxyIp, computeTrafficLight, buildAuspexSyncSummary, ADMIN_SESSION_TTL_MS } = require('./server');
 const { createDatabase } = require('./db');
 const { createAuspexClient } = require('./auspex-client');
+const { createCatalogClient, signPortalRequest, sha256Hex, MAX_APK_BYTES } = require('./catalog-client');
+const { createAuditLog, redactSecrets } = require('./audit-log');
 
 const TEST_ADMIN_PASS = 'SuperSecureAdmin#2026!';
 const TEST_WEBHOOK_SECRET = 'chytapay_whsec_0123456789abcdef0123456789abcdef';
@@ -1141,6 +1143,749 @@ test('Auspex Sync Integration, Failover, Traffic Light, ChytaPay Webhook & Resel
     } finally {
       rlApp.closeResources();
       await rlServer.close();
+    }
+  });
+});
+
+test('Etapa 1B: Catálogo HMAC-SHA256, Proxy /api/admin/catalog/*, 409 Conflict, Audit Log, Streaming APK & CF Access', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-catalog-'));
+  const dbPath = path.join(tmpDir, 'catalog-portal.sqlite');
+  const auditPath = path.join(tmpDir, 'audit-log.json');
+  const database = createDatabase({ dbPath, adminPassword: TEST_ADMIN_PASS });
+  await database.ready;
+
+  const CATALOG_SECRET = 'portal_catalog_hmac_secret_2026_super_strong_key_32bytes_plus';
+  const telegramAlerts = [];
+  const workerReceivedCalls = [];
+  let draftRevision = 3;
+  let publishedVersion = 12;
+  let lastUploadedApk = null;
+
+  // Servidor HTTP real que simula api.joif.net (verifica HMAC canónico y recibe streaming PUT /api/v1/admin/apk)
+  const verifyWorkerHmac = (req, rawBodyOrMode) => {
+    const keyId = req.headers['x-portal-key-id'];
+    const ts = req.headers['x-portal-timestamp'];
+    const nonce = req.headers['x-portal-nonce'];
+    const bodySha = req.headers['x-portal-body-sha256'];
+    const sig = req.headers['x-portal-signature'];
+
+    if (!keyId || !ts || !nonce || !bodySha || !sig) {
+      return { ok: false, reason: 'MISSING_HMAC_HEADERS' };
+    }
+    if (rawBodyOrMode === 'STREAMING') {
+      if (bodySha !== 'STREAMING') return { ok: false, reason: 'EXPECTED_STREAMING_SHA' };
+    } else {
+      const expectedSha = sha256Hex(rawBodyOrMode);
+      if (bodySha !== expectedSha) return { ok: false, reason: 'BODY_SHA_MISMATCH' };
+    }
+    const canonical = `${req.method.toUpperCase()}\n${req.url}\n${ts}\n${nonce}\n${bodySha}`;
+    const expectedSig = crypto.createHmac('sha256', CATALOG_SECRET).update(canonical, 'utf8').digest('hex');
+    if (sig !== expectedSig) return { ok: false, reason: 'INVALID_HMAC_SIGNATURE' };
+    return { ok: true, keyId, ts, nonce, bodySha, sig };
+  };
+
+  const mockWorkerServer = http.createServer((req, res) => {
+    const parsedUrl = new URL(req.url, 'http://127.0.0.1');
+
+    if (req.method === 'GET' && parsedUrl.pathname === '/api/v1/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, service: 'joif-vpn-panel', edge: 'test' }));
+      return;
+    }
+
+    if (req.method === 'PUT' && parsedUrl.pathname === '/api/v1/admin/apk') {
+      const hmacCheck = verifyWorkerHmac(req, 'STREAMING');
+      if (!hmacCheck.ok) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: hmacCheck.reason }));
+        return;
+      }
+
+      const hash = crypto.createHash('sha256');
+      let totalBytes = 0;
+      req.on('data', (chunk) => {
+        totalBytes += chunk.length;
+        hash.update(chunk);
+      });
+      req.on('end', () => {
+        lastUploadedApk = {
+          channel: parsedUrl.searchParams.get('channel'),
+          version_code: Number(parsedUrl.searchParams.get('version_code')),
+          version_name: parsedUrl.searchParams.get('version_name'),
+          bytes: totalBytes,
+          sha256: hash.digest('hex'),
+          hmac: hmacCheck
+        };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, uploaded: lastUploadedApk }));
+      });
+      return;
+    }
+
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      const hmacCheck = verifyWorkerHmac(req, rawBody);
+      if (!hmacCheck.ok) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: hmacCheck.reason }));
+        return;
+      }
+
+      const body = rawBody ? JSON.parse(rawBody) : null;
+      workerReceivedCalls.push({ method: req.method, url: req.url, hmac: hmacCheck, body });
+
+      if (req.method === 'GET' && parsedUrl.pathname === '/api/v1/admin/state') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          version: publishedVersion,
+          draft_revision: draftRevision,
+          published: {
+            version: publishedVersion,
+            node_regions: [
+              {
+                id: 'latam',
+                servers: [
+                  {
+                    id: 'node-br-catalog',
+                    source: 'AUSPEX',
+                    name: 'Brasil VIP 1',
+                    host: 'br1.joif.net',
+                    checkuser_url: 'http://br1.joif.net:5454/checkUser'
+                  },
+                  {
+                    id: 'manual-cl-01',
+                    source: 'MANUAL',
+                    name: 'Chile Manual',
+                    host: 'cl-manual.joif.net'
+                  }
+                ]
+              }
+            ]
+          },
+          live_status: {
+            servers: [
+              { id: 'vip-br-01', host: 'br1.joif.net', online_count: 18, saturated: false }
+            ]
+          },
+          draft: { version: publishedVersion + 1, node_regions: [] }
+        }));
+        return;
+      }
+
+      if (req.method === 'PUT' && parsedUrl.pathname === '/api/v1/admin/draft') {
+        if (body.draft_revision !== draftRevision) {
+          res.writeHead(409, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: false,
+            code: 'DRAFT_CONFLICT',
+            error: 'Conflicto de edición concurrente.',
+            current_revision: draftRevision
+          }));
+          return;
+        }
+        draftRevision += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, draft_revision: draftRevision }));
+        return;
+      }
+
+      if (req.method === 'POST' && parsedUrl.pathname === '/api/v1/admin/publish') {
+        publishedVersion += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, version: publishedVersion, published_at: new Date().toISOString() }));
+        return;
+      }
+
+      if (req.method === 'GET' && parsedUrl.pathname === '/api/v1/admin/history') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          snapshots: [
+            { version: publishedVersion, key: `catalog-v${publishedVersion}.json` },
+            { version: publishedVersion - 1, key: `catalog-v${publishedVersion - 1}.json` }
+          ]
+        }));
+        return;
+      }
+
+      if (req.method === 'POST' && parsedUrl.pathname === '/api/v1/admin/rollback') {
+        if (!Number.isInteger(body?.target_version) || body.target_version < 1) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'target_version entero >= 1 requerido' }));
+          return;
+        }
+        publishedVersion += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          rolled_back_to: body.target_version,
+          version: publishedVersion
+        }));
+        return;
+      }
+
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Not found' }));
+    });
+  });
+
+  await new Promise((resolve) => mockWorkerServer.listen(0, '127.0.0.1', resolve));
+  const workerPort = mockWorkerServer.address().port;
+  const workerBaseUrl = `http://127.0.0.1:${workerPort}`;
+
+  const auspexMock = createAuspexClient({
+    primaryUrl: 'https://sync.joif.net',
+    adminSecret: 'auspex_secret_super_strong_1234567890',
+    fetcher: async (url, opts = {}) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/v1/admin/overview') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            servers: [
+              { server_id: 'vip-br-01', status: 'ONLINE', tier: 'VIP', host: 'br1.joif.net' },
+              { server_id: 'vip-ar-02', status: 'DRAINING', tier: 'VIP', host: 'ar2.joif.net' }
+            ]
+          })
+        };
+      }
+      if (parsed.pathname === '/api/v1/admin/servers' && opts.method === 'POST') {
+        return { ok: true, status: 201, json: async () => ({ ok: true }) };
+      }
+      if (parsed.pathname.endsWith('/drain') || opts.method === 'DELETE' || parsed.pathname.endsWith('/ban')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (parsed.pathname === '/api/v1/admin/users' && opts.method === 'POST') {
+        return { ok: true, status: 201, json: async () => ({ ok: true, subscription_id: 'sub_audit_1' }) };
+      }
+      if (parsed.pathname === '/api/v1/admin/publish-catalog') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, published: true, serversCount: 2 }) };
+      }
+      return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
+    }
+  });
+
+  const auditLog = createAuditLog({
+    filePath: auditPath,
+    telegramBotToken: '123456789:TEST_BOT_TOKEN_FOR_AUDIT_ALERTS_XYZ',
+    telegramChatId: '-1001234567890',
+    fetcher: async (_url, opts) => {
+      telegramAlerts.push(JSON.parse(opts.body));
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+  });
+
+  const catalogClient = createCatalogClient({
+    baseUrl: workerBaseUrl,
+    secret: CATALOG_SECRET,
+    keyId: 'v1'
+  });
+
+  const { app, closeResources } = createApp({
+    database,
+    adminPassword: TEST_ADMIN_PASS,
+    auspexClient: auspexMock,
+    catalogClient,
+    auditLog,
+    autoStartTelegram: false
+  });
+  const serverHandle = await makeTestServer(app);
+
+  // Login admin y validar TTL exacto de 8h
+  const loginBefore = Date.now();
+  const loginRes = await fetch(`${serverHandle.url}/api/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: TEST_ADMIN_PASS })
+  });
+  assert.equal(loginRes.status, 200);
+  const loginData = await loginRes.json();
+  assert.equal(loginData.expires_in_seconds, 8 * 3600);
+  const decodedPayload = JSON.parse(Buffer.from(loginData.token.split('.')[0], 'base64url').toString('utf8'));
+  const ttlDelta = decodedPayload.exp - loginBefore;
+  assert.ok(ttlDelta >= ADMIN_SESSION_TTL_MS - 5000 && ttlDelta <= ADMIN_SESSION_TTL_MS + 5000, 'JWT admin debe durar exactamente 8h');
+
+  const adminHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${loginData.token}`
+  };
+
+  t.after(async () => {
+    await auditLog.flush();
+    closeResources();
+    await serverHandle.close();
+    await new Promise((resolve) => mockWorkerServer.close(resolve));
+    await database.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await t.test('1. Firma canónica HMAC-SHA256 en catalog-client.js cumple el contrato exacto', () => {
+    const rawBody = JSON.stringify({ hello: 'world' });
+    const signed = signPortalRequest({
+      method: 'put',
+      pathWithQuery: '/api/v1/admin/draft?foo=bar',
+      rawBody,
+      secret: CATALOG_SECRET,
+      keyId: 'v1',
+      timestamp: '1700000000',
+      nonce: '0123456789abcdef0123456789abcdef'
+    });
+    assert.equal(signed.headers['X-Portal-Key-Id'], 'v1');
+    assert.equal(signed.headers['X-Portal-Timestamp'], '1700000000');
+    assert.equal(signed.headers['X-Portal-Nonce'], '0123456789abcdef0123456789abcdef');
+    assert.equal(signed.headers['X-Portal-Body-Sha256'], sha256Hex(rawBody));
+    const expectedCanonical = `PUT\n/api/v1/admin/draft?foo=bar\n1700000000\n0123456789abcdef0123456789abcdef\n${sha256Hex(rawBody)}`;
+    const expectedSig = crypto.createHmac('sha256', CATALOG_SECRET).update(expectedCanonical, 'utf8').digest('hex');
+    assert.equal(signed.headers['X-Portal-Signature'], expectedSig);
+
+    // Secreto menor a 32 bytes rechazado
+    assert.throws(
+      () => signPortalRequest({ method: 'GET', pathWithQuery: '/api/v1/admin/state', secret: 'short_secret' }),
+      (err) => err.status === 503 && err.code === 'CATALOG_NOT_CONFIGURED'
+    );
+  });
+
+  await t.test('2. POST /api/admin/refresh renueva sesión JWT 8h limpiamente', async () => {
+    const refreshRes = await fetch(`${serverHandle.url}/api/admin/refresh`, {
+      method: 'POST',
+      headers: adminHeaders
+    });
+    assert.equal(refreshRes.status, 200);
+    const refreshData = await refreshRes.json();
+    assert.equal(refreshData.success, true);
+    assert.ok(refreshData.token);
+    assert.equal(refreshData.expires_in_seconds, 8 * 3600);
+  });
+
+  await t.test('3. GET /api/admin/catalog/state devuelve estado + edge_health + auspex_sync (node_regions + live_status + match por host/checkuser_url)', async () => {
+    const res = await fetch(`${serverHandle.url}/api/admin/catalog/state`, { headers: adminHeaders });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.version, 12);
+    assert.equal(data.edge_health.ok, true);
+    assert.equal(typeof data.edge_health.latency_ms, 'number');
+    assert.equal(data.auspex_sync.configured, true);
+    assert.equal(data.auspex_sync.reachable, true);
+    assert.equal(data.auspex_sync.auspex_online_count, 1);
+    assert.equal(data.auspex_sync.auspex_draining_count, 1);
+    assert.equal(data.auspex_sync.catalog_auspex_count, 1);
+    assert.deepEqual(data.auspex_sync.missing_in_catalog, ['vip-ar-02']);
+    assert.deepEqual(data.auspex_sync.extra_in_catalog, []);
+    assert.equal(data.auspex_sync.in_sync, false);
+
+    // Regresión QA Bug #1: match 100% sincronizado usando published.regions[].servers + checkuser_url y sin falsos positivos
+    const synced = buildAuspexSyncSummary(
+      {
+        ok: true,
+        target: 'primary',
+        failover: false,
+        data: {
+          servers: [
+            { server_id: 'vip-br-01', status: 'ONLINE', host: 'br1.joif.net' },
+            { server_id: 'vip-ar-02', status: 'DRAINING', host: 'ar2.joif.net' }
+          ]
+        }
+      },
+      {
+        published: {
+          regions: [
+            {
+              servers: [
+                { id: 'cat-br', source: 'AUSPEX', checkuser_url: 'https://br1.joif.net/check' },
+                { id: 'cat-ar', source: 'AUSPEX', host: 'ar2.joif.net' },
+                { id: 'manual-1', source: 'MANUAL', host: 'manual.joif.net' }
+              ]
+            }
+          ]
+        },
+        live_status: {
+          servers: [
+            { id: 'vip-br-01', host: 'br1.joif.net' },
+            { id: 'vip-ar-02', host: 'ar2.joif.net' }
+          ]
+        }
+      }
+    );
+    assert.equal(synced.in_sync, true);
+    assert.deepEqual(synced.missing_in_catalog, []);
+    assert.deepEqual(synced.extra_in_catalog, []);
+    assert.equal(synced.catalog_auspex_count, 2);
+  });
+
+  await t.test('4. PUT /api/admin/catalog/draft propaga 409 Conflict y guarda borrador válido', async () => {
+    // 1. Edición concurrente con draft_revision obsoleta -> 409 Conflict
+    const conflictRes = await fetch(`${serverHandle.url}/api/admin/catalog/draft`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ draft_revision: 1, servers: [] })
+    });
+    assert.equal(conflictRes.status, 409);
+    const conflictData = await conflictRes.json();
+    assert.equal(conflictData.code, 'DRAFT_CONFLICT');
+    assert.equal(conflictData.current_revision, 3);
+
+    // 2. Edición con draft_revision vigente -> 200 OK
+    const okRes = await fetch(`${serverHandle.url}/api/admin/catalog/draft`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ draft_revision: 3, servers: [{ id: 'manual-cl-01' }] })
+    });
+    assert.equal(okRes.status, 200);
+    const okData = await okRes.json();
+    assert.equal(okData.draft_revision, 4);
+  });
+
+  await t.test('5. POST /publish, GET /history, POST /rollback y alertas forenses Telegram', async () => {
+    const pubRes = await fetch(`${serverHandle.url}/api/admin/catalog/publish`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ notes: 'Release semanal' })
+    });
+    assert.equal(pubRes.status, 200);
+    const pubData = await pubRes.json();
+    assert.equal(pubData.version, 13);
+
+    const histRes = await fetch(`${serverHandle.url}/api/admin/catalog/history`, { headers: adminHeaders });
+    assert.equal(histRes.status, 200);
+    const histData = await histRes.json();
+    assert.ok(Array.isArray(histData.snapshots) && histData.snapshots.length === 2);
+
+    // Rollback inválido (vacío, 0, no numérico, snapshot_key malformado) -> 400 FIELD_INVALID
+    for (const invalidPayload of [{}, { version: 0 }, { target_version: 'abc' }, { snapshot_key: 'bad-key.json' }]) {
+      const badRb = await fetch(`${serverHandle.url}/api/admin/catalog/rollback`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify(invalidPayload)
+      });
+      assert.equal(badRb.status, 400);
+    }
+
+    // Rollback normalizado desde { version: 12 } -> envía { target_version: 12 } al Worker
+    const rbRes = await fetch(`${serverHandle.url}/api/admin/catalog/rollback`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ version: 12 })
+    });
+    assert.equal(rbRes.status, 200);
+    const rbData = await rbRes.json();
+    assert.equal(rbData.version, 14);
+    assert.equal(rbData.rolled_back_to, 12);
+    assert.deepEqual(workerReceivedCalls[workerReceivedCalls.length - 1].body, { target_version: 12 });
+
+    // Rollback normalizado desde { snapshot_key: 'catalog-history/v12.json' } -> envía { target_version: 12 }
+    const rbSnapRes = await fetch(`${serverHandle.url}/api/admin/catalog/rollback`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ snapshot_key: 'catalog-history/v12.json' })
+    });
+    assert.equal(rbSnapRes.status, 200);
+    const rbSnapData = await rbSnapRes.json();
+    assert.equal(rbSnapData.version, 15);
+    assert.equal(rbSnapData.rolled_back_to, 12);
+    assert.deepEqual(workerReceivedCalls[workerReceivedCalls.length - 1].body, { target_version: 12 });
+
+    // Esperar microtask de alertas no bloqueantes
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(telegramAlerts.some((a) => a.text.includes('Catálogo v13 publicado desde panel.joif.net')));
+    assert.ok(telegramAlerts.some((a) => a.text.includes('Rollback de catálogo') && a.text.includes('v14')));
+  });
+
+  await t.test('6. POST /api/admin/catalog/validate-payload detecta placeholders, errores y advertencias', async () => {
+    const goodRes = await fetch(`${serverHandle.url}/api/admin/catalog/validate-payload`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        payload: 'GET / HTTP/1.1[crlf]Host: [host]:[port][crlf]User-Agent: [ua][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]'
+      })
+    });
+    assert.equal(goodRes.status, 200);
+    const goodData = await goodRes.json();
+    assert.equal(goodData.valid, true);
+    assert.equal(goodData.errors.length, 0);
+    assert.equal(goodData.warnings.length, 0);
+    assert.equal(goodData.stats.has_host, true);
+    assert.equal(goodData.stats.has_port, true);
+    assert.equal(goodData.stats.has_ua, true);
+
+    const badRes = await fetch(`${serverHandle.url}/api/admin/catalog/validate-payload`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ payload: 'GET / HTTP/1.1[crlf[desconocido][split]' })
+    });
+    assert.equal(badRes.status, 200);
+    const badData = await badRes.json();
+    assert.equal(badData.valid, false);
+    assert.ok(badData.errors.length > 0);
+    assert.ok(badData.warnings.length > 0);
+  });
+
+  await t.test('7. PUT /api/admin/catalog/apk exige whitelist prod|beta (default prod), hace streaming (HMAC STREAMING) y rechaza >60MB con 413', async () => {
+    const fakeApkBuf = crypto.randomBytes(256 * 1024); // 256 KB
+    const expectedSha = crypto.createHash('sha256').update(fakeApkBuf).digest('hex');
+
+    // Regresión QA Bug #5: rechaza canal fuera de whitelist ('stable', typos) con 400 FIELD_INVALID
+    for (const invalidChannel of ['stable', 'alpha', 'prod2']) {
+      const badChanRes = await fetch(
+        `${serverHandle.url}/api/admin/catalog/apk?channel=${invalidChannel}&version_code=42&version_name=2.4.0`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${loginData.token}`,
+            'Content-Type': 'application/vnd.android.package-archive'
+          },
+          body: Buffer.from('tiny')
+        }
+      );
+      assert.equal(badChanRes.status, 400);
+      const badChanData = await badChanRes.json();
+      assert.equal(badChanData.code, 'FIELD_INVALID');
+      assert.ok(badChanData.fields?.channel);
+    }
+
+    // Sin parámetro channel -> default 'prod'
+    const upRes = await fetch(
+      `${serverHandle.url}/api/admin/catalog/apk?version_code=42&version_name=2.4.0`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${loginData.token}`,
+          'Content-Type': 'application/vnd.android.package-archive',
+          'Content-Length': String(fakeApkBuf.length)
+        },
+        body: fakeApkBuf
+      }
+    );
+    assert.equal(upRes.status, 200);
+    const upData = await upRes.json();
+    assert.equal(upData.ok, true);
+    assert.equal(lastUploadedApk.channel, 'prod');
+    assert.equal(lastUploadedApk.version_code, 42);
+    assert.equal(lastUploadedApk.version_name, '2.4.0');
+    assert.equal(lastUploadedApk.bytes, fakeApkBuf.length);
+    assert.equal(lastUploadedApk.sha256, expectedSha);
+    assert.equal(lastUploadedApk.hmac.bodySha, 'STREAMING');
+
+    // Rechazo inmediato 413 cuando Content-Length excede 60 MB (sin subir el archivo)
+    const oversizedReq = await new Promise((resolve, reject) => {
+      const parsed = new URL(`${serverHandle.url}/api/admin/catalog/apk?channel=prod&version_code=43&version_name=2.4.1`);
+      const req = http.request(
+        {
+          hostname: parsed.hostname,
+          port: parsed.port,
+          method: 'PUT',
+          path: `${parsed.pathname}${parsed.search}`,
+          headers: {
+            Authorization: `Bearer ${loginData.token}`,
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(MAX_APK_BYTES + 1024)
+          }
+        },
+        (res) => {
+          let body = '';
+          res.on('data', (c) => { body += c; });
+          res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(body || '{}') }));
+        }
+      );
+      req.on('error', reject);
+      // Enviamos un chunk pequeño y esperamos el corte inmediato 413
+      req.write(Buffer.alloc(1024));
+    });
+    assert.equal(oversizedReq.status, 413);
+    assert.equal(oversizedReq.body.code, 'APK_TOO_LARGE');
+
+    // Rechazo en streaming chunked real (sin Content-Length) cuando supera el límite configurado
+    const smallLimitClient = createCatalogClient({
+      baseUrl: workerBaseUrl,
+      secret: CATALOG_SECRET,
+      maxApkBytes: 32 * 1024 // 32 KB para probar corte mid-stream rápido
+    });
+    const smallApp = createApp({
+      database,
+      adminPassword: TEST_ADMIN_PASS,
+      catalogClient: smallLimitClient,
+      auditLog,
+      autoStartTelegram: false
+    });
+    const smallSrv = await makeTestServer(smallApp.app);
+    try {
+      const chunkedRes = await new Promise((resolve, reject) => {
+        const parsed = new URL(`${smallSrv.url}/api/admin/catalog/apk?channel=beta&version_code=44&version_name=2.5.0-beta`);
+        const req = http.request(
+          {
+            hostname: parsed.hostname,
+            port: parsed.port,
+            method: 'PUT',
+            path: `${parsed.pathname}${parsed.search}`,
+            headers: {
+              Authorization: `Bearer ${loginData.token}`,
+              'Content-Type': 'application/octet-stream',
+              'Transfer-Encoding': 'chunked'
+            }
+          },
+          (res) => {
+            let body = '';
+            res.on('data', (c) => { body += c; });
+            res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(body || '{}') }));
+          }
+        );
+        req.on('error', (err) => {
+          // Si el socket se cierra después de recibir respuesta, ignorar ECONNRESET al escribir de más
+          if (err.code !== 'ECONNRESET' && err.code !== 'EPIPE') reject(err);
+        });
+        req.write(Buffer.alloc(20 * 1024, 0x41));
+        req.write(Buffer.alloc(20 * 1024, 0x42)); // supera 32 KB -> debe cortar con 413
+        req.end();
+      });
+      assert.equal(chunkedRes.status, 413);
+      assert.equal(chunkedRes.body.code, 'APK_TOO_LARGE');
+    } finally {
+      smallApp.closeResources();
+      await smallSrv.close();
+    }
+  });
+
+  await t.test('8. Audit Log persiste en disco, registra acciones críticas de Auspex y redacta secretos', async () => {
+    // Ejecutar acciones críticas de Auspex
+    await fetch(`${serverHandle.url}/api/admin/auspex/servers`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        server_id: 'vip-audit-01',
+        tier: 'VIP',
+        host: 'audit1.joif.net',
+        max_capacity: 200,
+        catalog_cfg: { country_code: 'BR' }
+      })
+    });
+    await fetch(`${serverHandle.url}/api/admin/auspex/servers/vip-audit-01/drain`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ drain_in_hours: 6 })
+    });
+    await fetch(`${serverHandle.url}/api/admin/auspex/servers/vip-audit-01`, {
+      method: 'DELETE',
+      headers: adminHeaders
+    });
+    await fetch(`${serverHandle.url}/api/admin/auspex/users`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ username: 'auditvip1', password: 'SuperSecretPassword999', days: 30 })
+    });
+    await fetch(`${serverHandle.url}/api/admin/auspex/users/usr_audit/ban`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ reason: 'Token leaked joif_live_abcdef1234567890' })
+    });
+    await fetch(`${serverHandle.url}/api/admin/auspex/publish-catalog`, {
+      method: 'POST',
+      headers: adminHeaders
+    });
+
+    await auditLog.flush();
+
+    const logRes = await fetch(`${serverHandle.url}/api/admin/audit-log`, { headers: adminHeaders });
+    assert.equal(logRes.status, 200);
+    const logData = await logRes.json();
+    assert.equal(logData.ok, true);
+    assert.ok(Array.isArray(logData.events));
+    const actions = new Set(logData.events.map((e) => e.action));
+    assert.ok(actions.has('CATALOG_DRAFT_SAVED'));
+    assert.ok(actions.has('CATALOG_PUBLISHED'));
+    assert.ok(actions.has('CATALOG_ROLLBACK'));
+    assert.ok(actions.has('CATALOG_APK_UPLOADED'));
+    assert.ok(actions.has('AUSPEX_SERVER_CREATED'));
+    assert.ok(actions.has('AUSPEX_SERVER_DRAINED'));
+    assert.ok(actions.has('AUSPEX_SERVER_DELETED'));
+    assert.ok(actions.has('AUSPEX_USER_CREATED'));
+    assert.ok(actions.has('AUSPEX_USER_BANNED'));
+    assert.ok(actions.has('AUSPEX_CATALOG_PUBLISHED'));
+
+    // Ningún secreto ni contraseña en texto plano en la respuesta ni en el archivo en disco
+    const serialized = JSON.stringify(logData.events);
+    assert.equal(serialized.includes('SuperSecretPassword999'), false);
+    assert.equal(serialized.includes('joif_live_abcdef1234567890'), false);
+    assert.ok(fs.existsSync(auditPath));
+    const diskJson = JSON.parse(fs.readFileSync(auditPath, 'utf8'));
+    assert.ok(Array.isArray(diskJson) && diskJson.length === logData.events.length);
+
+    // Verificar redactSecrets directamente
+    assert.ok(redactSecrets('Bearer tok_secret_1234567890').includes('[REDACTED]'));
+  });
+
+  await t.test('9. Cloudflare Access JWT (Cf-Access-Jwt-Assertion) validado contra JWKS con caché TTL 1h', async () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pubJwk = publicKey.export({ format: 'jwk' });
+    pubJwk.kid = 'cf-kid-01';
+    pubJwk.use = 'sig';
+    pubJwk.alg = 'RS256';
+
+    let jwksFetches = 0;
+    const cfApp = createApp({
+      database,
+      adminPassword: TEST_ADMIN_PASS,
+      cfAccessTeamDomain: 'joif.cloudflareaccess.com',
+      cfAccessAud: 'aud_joif_panel_2026_exact',
+      cfAccessFetcher: async (url) => {
+        assert.equal(url, 'https://joif.cloudflareaccess.com/cdn-cgi/access/certs');
+        jwksFetches += 1;
+        return { ok: true, status: 200, json: async () => ({ keys: [pubJwk] }) };
+      },
+      auditLog,
+      autoStartTelegram: false
+    });
+    const cfServer = await makeTestServer(cfApp.app);
+
+    const signCfJwt = (payloadOverrides = {}) => {
+      const header = { alg: 'RS256', kid: 'cf-kid-01', typ: 'JWT' };
+      const nowSec = Math.floor(Date.now() / 1000);
+      const payload = {
+        aud: ['aud_joif_panel_2026_exact'],
+        email: 'owner@joif.net',
+        exp: nowSec + 600,
+        iat: nowSec,
+        iss: 'https://joif.cloudflareaccess.com',
+        sub: 'sub-owner-1',
+        ...payloadOverrides
+      };
+      const h = Buffer.from(JSON.stringify(header)).toString('base64url');
+      const p = Buffer.from(JSON.stringify(payload)).toString('base64url');
+      const sig = crypto.sign('RSA-SHA256', Buffer.from(`${h}.${p}`, 'utf8'), privateKey).toString('base64url');
+      return `${h}.${p}.${sig}`;
+    };
+
+    try {
+      // Sin header Cf-Access-Jwt-Assertion -> 401 CF_ACCESS_INVALID
+      const missingRes = await fetch(`${cfServer.url}/api/admin/audit-log`, { headers: adminHeaders });
+      assert.equal(missingRes.status, 401);
+      const missingData = await missingRes.json();
+      assert.equal(missingData.code, 'CF_ACCESS_INVALID');
+
+      // Audiencia incorrecta -> 401
+      const wrongAudRes = await fetch(`${cfServer.url}/api/admin/audit-log`, {
+        headers: { ...adminHeaders, 'Cf-Access-Jwt-Assertion': signCfJwt({ aud: ['wrong_aud'] }) }
+      });
+      assert.equal(wrongAudRes.status, 401);
+
+      // Token CF Access válido -> 200 y caché JWKS reutilizada (1 solo fetch en 2 llamadas)
+      const validJwt = signCfJwt();
+      const ok1 = await fetch(`${cfServer.url}/api/admin/audit-log`, {
+        headers: { ...adminHeaders, 'Cf-Access-Jwt-Assertion': validJwt }
+      });
+      assert.equal(ok1.status, 200);
+      const ok2 = await fetch(`${cfServer.url}/api/admin/audit-log`, {
+        headers: { ...adminHeaders, 'Cf-Access-Jwt-Assertion': validJwt }
+      });
+      assert.equal(ok2.status, 200);
+      assert.equal(jwksFetches, 1, 'JWKS debe quedar cacheado con TTL 1h');
+    } finally {
+      cfApp.closeResources();
+      await cfServer.close();
     }
   });
 });

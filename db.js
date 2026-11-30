@@ -208,6 +208,7 @@ function createDatabase(options = {}) {
 
   return {
     db,
+    dbPath,
     query: async (sql, params) => {
       await ready;
       return query(sql, params);

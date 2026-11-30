@@ -6,12 +6,37 @@ const crypto = require('node:crypto');
 const { createDatabase, hashAdminPassword, verifyAdminPassword } = require('./db');
 const { checkEdgeHealth, createEdgeAccount, deleteEdgeAccount } = require('./server-client');
 const { createAuspexClient, AuspexError } = require('./auspex-client');
+const { createCatalogClient, CatalogClientError } = require('./catalog-client');
+const { createAuditLog } = require('./audit-log');
 const { TelegramService } = require('./telegram-service');
 
 require('dotenv').config();
 
 const PORT = Number(process.env.PORT) || 3000;
 const CAPTCHA_SECRET = process.env.CAPTCHA_SECRET || crypto.randomBytes(32).toString('hex');
+const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 horas
+const CF_ACCESS_JWKS_TTL_MS = 60 * 60 * 1000; // 1 hora
+const CF_ACCESS_MIN_REFRESH_GAP_MS = 60 * 1000; // anti-DoS ante kids desconocidos
+
+const KNOWN_PAYLOAD_PLACEHOLDERS = new Set([
+  '[crlf]',
+  '[lf]',
+  '[cr]',
+  '[host]',
+  '[host_port]',
+  '[port]',
+  '[split]',
+  '[delay_split]',
+  '[instant_split]',
+  '[ua]',
+  '[protocol]',
+  '[netData]',
+  '[ssh]',
+  '[sni]',
+  '[raw]',
+  '[real_raw]',
+  '[auth]'
+]);
 
 const AUSPEX_SERVER_ID_RE = /^(?!\.{1,2}$)(?!.*\.\.)[a-zA-Z0-9._-]{2,64}$/;
 const AUSPEX_ENTITY_ID_RE = /^(?!\.{1,2}$)(?!.*\.\.)[a-zA-Z0-9._:-]{1,128}$/;
@@ -138,6 +163,508 @@ function verifyAdminToken(token, secret) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Verificador opcional de Cloudflare Access (Cf-Access-Jwt-Assertion) con caché JWKS de 1h.
+ * Solo se activa si CF_ACCESS_TEAM_DOMAIN y CF_ACCESS_AUD están definidos.
+ */
+function createCfAccessVerifier({ teamDomain, aud, fetcher, jwksTtlMs = CF_ACCESS_JWKS_TTL_MS } = {}) {
+  const cleanDomain = typeof teamDomain === 'string'
+    ? teamDomain.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '')
+    : '';
+  const cleanAud = typeof aud === 'string' ? aud.trim() : '';
+  const enabled = Boolean(cleanDomain && cleanAud);
+
+  if (!enabled) {
+    return {
+      enabled: false,
+      verify: async () => ({ valid: true, skipped: true })
+    };
+  }
+
+  const certsUrl = `https://${cleanDomain}/cdn-cgi/access/certs`;
+  const expectedIssuer = `https://${cleanDomain}`;
+  let jwksCache = { keys: new Map(), fetchedAt: 0, expiresAt: 0 };
+
+  const loadJwks = async (force = false) => {
+    const now = Date.now();
+    if (!force && jwksCache.expiresAt > now && jwksCache.keys.size > 0) {
+      return jwksCache.keys;
+    }
+    if (force && now - jwksCache.fetchedAt < CF_ACCESS_MIN_REFRESH_GAP_MS && jwksCache.keys.size > 0) {
+      return jwksCache.keys;
+    }
+
+    const httpFetch = fetcher || global.fetch;
+    const res = await httpFetch(certsUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!res.ok) {
+      throw new Error(`JWKS HTTP ${res.status}`);
+    }
+    const body = await res.json();
+    const nextKeys = new Map();
+    const list = Array.isArray(body?.keys) ? body.keys : [];
+    for (const jwk of list) {
+      if (jwk && typeof jwk.kid === 'string' && jwk.kty) {
+        try {
+          nextKeys.set(jwk.kid, crypto.createPublicKey({ key: jwk, format: 'jwk' }));
+        } catch {
+          // Ignorar clave no compatible
+        }
+      }
+    }
+    jwksCache = {
+      keys: nextKeys,
+      fetchedAt: now,
+      expiresAt: now + jwksTtlMs
+    };
+    return nextKeys;
+  };
+
+  const verify = async (jwtToken) => {
+    if (typeof jwtToken !== 'string' || !jwtToken.trim()) {
+      return { valid: false, reason: 'MISSING_CF_ACCESS_JWT' };
+    }
+    const parts = jwtToken.trim().split('.');
+    if (parts.length !== 3) {
+      return { valid: false, reason: 'MALFORMED_CF_ACCESS_JWT' };
+    }
+
+    const [headerB64, payloadB64, sigB64] = parts;
+    let header;
+    let payload;
+    try {
+      header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+      payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    } catch {
+      return { valid: false, reason: 'INVALID_JWT_ENCODING' };
+    }
+
+    if (!header || header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+      return { valid: false, reason: 'UNSUPPORTED_ALG_OR_KID' };
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof payload?.exp !== 'number' || payload.exp <= nowSec) {
+      return { valid: false, reason: 'CF_ACCESS_JWT_EXPIRED' };
+    }
+    if (typeof payload?.nbf === 'number' && payload.nbf > nowSec + 60) {
+      return { valid: false, reason: 'CF_ACCESS_JWT_NOT_YET_VALID' };
+    }
+
+    const iss = typeof payload?.iss === 'string' ? payload.iss.replace(/\/+$/, '') : '';
+    if (!safeCompare(iss, expectedIssuer)) {
+      return { valid: false, reason: 'CF_ACCESS_ISSUER_MISMATCH' };
+    }
+
+    const audList = Array.isArray(payload?.aud)
+      ? payload.aud.map(String)
+      : typeof payload?.aud === 'string'
+        ? [payload.aud]
+        : [];
+    if (!audList.some((a) => safeCompare(a, cleanAud))) {
+      return { valid: false, reason: 'CF_ACCESS_AUD_MISMATCH' };
+    }
+
+    try {
+      let keys = await loadJwks(false);
+      let pubKey = keys.get(header.kid);
+      if (!pubKey) {
+        keys = await loadJwks(true);
+        pubKey = keys.get(header.kid);
+      }
+      if (!pubKey) {
+        return { valid: false, reason: 'CF_ACCESS_KID_NOT_FOUND' };
+      }
+
+      const verified = crypto.verify(
+        'RSA-SHA256',
+        Buffer.from(`${headerB64}.${payloadB64}`, 'utf8'),
+        pubKey,
+        Buffer.from(sigB64, 'base64url')
+      );
+      if (!verified) {
+        return { valid: false, reason: 'CF_ACCESS_BAD_SIGNATURE' };
+      }
+
+      return {
+        valid: true,
+        email: typeof payload.email === 'string' ? payload.email : (typeof payload.sub === 'string' ? payload.sub : 'cf-access'),
+        sub: typeof payload.sub === 'string' ? payload.sub : null
+      };
+    } catch (err) {
+      console.warn('[CF-ACCESS] Error verificando JWKS:', err?.message || err);
+      return { valid: false, reason: 'CF_ACCESS_JWKS_ERROR' };
+    }
+  };
+
+  return { enabled: true, verify };
+}
+
+/**
+ * Validador/linter rápido de payloads SSH/WebSocket para el editor de catálogo.
+ */
+function validateVpnPayload(payload) {
+  const errors = [];
+  const warnings = [];
+  const placeholdersSet = new Set();
+
+  if (typeof payload !== 'string') {
+    return {
+      ok: true,
+      valid: false,
+      errors: ['El payload debe ser una cadena de texto.'],
+      warnings: [],
+      placeholders_found: [],
+      stats: { length: 0, splits: 0, has_crlf: false, has_crlf_terminator: false, has_host: false, has_port: false, has_ua: false }
+    };
+  }
+
+  const trimmed = payload.trim();
+  if (!trimmed) {
+    errors.push('El payload no puede estar vacío.');
+  }
+  if (payload.length > 4096) {
+    errors.push('El payload supera el máximo recomendado de 4096 caracteres.');
+  }
+  if (payload.includes('\0')) {
+    errors.push('El payload contiene caracteres nulos inválidos.');
+  }
+
+  // Verificar balance de corchetes [ ... ]
+  let depth = 0;
+  for (let i = 0; i < payload.length; i += 1) {
+    const ch = payload[i];
+    if (ch === '[') {
+      depth += 1;
+      if (depth > 1) {
+        errors.push(`Corchete '[' anidado sin cerrar en la posición ${i}.`);
+        break;
+      }
+    } else if (ch === ']') {
+      depth -= 1;
+      if (depth < 0) {
+        errors.push(`Corchete ']' inesperado sin apertura previa en la posición ${i}.`);
+        break;
+      }
+    }
+  }
+  if (depth > 0) {
+    errors.push('Existe un corchete "[" sin cerrar en el payload.');
+  }
+
+  if (/[\r\n]/.test(payload)) {
+    warnings.push('El payload contiene saltos de línea literales; usa el placeholder [crlf] para mayor compatibilidad.');
+  }
+
+  const tokenRe = /\[[^\[\]]+\]/g;
+  const unknownTokens = new Set();
+  let match;
+  let splitCount = 0;
+
+  while ((match = tokenRe.exec(payload)) !== null) {
+    const rawToken = match[0];
+    const lowerToken = rawToken.toLowerCase();
+    placeholdersSet.add(rawToken);
+
+    if (lowerToken === '[split]' || lowerToken === '[delay_split]' || lowerToken === '[instant_split]') {
+      splitCount += 1;
+    }
+
+    const isKnown = KNOWN_PAYLOAD_PLACEHOLDERS.has(lowerToken) || /^\[rotate=[^\]]+\]$/i.test(rawToken);
+    if (!isKnown) {
+      unknownTokens.add(rawToken);
+    }
+  }
+
+  if (unknownTokens.size > 0) {
+    warnings.push(`Placeholders no reconocidos: ${[...unknownTokens].join(', ')}.`);
+  }
+
+  const lowerPayload = payload.toLowerCase();
+  const hasCrlf = lowerPayload.includes('[crlf]') || lowerPayload.includes('[lf]');
+  const hasCrlfTerminator = /\[crlf\]\s*\[crlf\]\s*$/i.test(trimmed) || /\[lf\]\s*\[lf\]\s*$/i.test(trimmed);
+  const hasHost = lowerPayload.includes('[host]') || lowerPayload.includes('[host_port]') || /host\s*:/i.test(payload);
+  const hasPort = lowerPayload.includes('[port]') || lowerPayload.includes('[host_port]');
+  const hasUa = lowerPayload.includes('[ua]');
+
+  if (trimmed && !hasCrlf) {
+    warnings.push('No se detectó [crlf]; los proxies HTTP/WS suelen requerir terminadores [crlf].');
+  } else if (trimmed && !hasCrlfTerminator) {
+    warnings.push('El payload no termina con [crlf][crlf] (fin de cabeceras HTTP).');
+  }
+
+  if (trimmed && !hasHost) {
+    warnings.push('No se detectó cabecera Host: ni placeholder [host].');
+  }
+
+  if (/upgrade\s*:\s*websocket/i.test(payload) && !/connection\s*:/i.test(payload)) {
+    warnings.push('Se detectó "Upgrade: websocket" sin cabecera "Connection: Upgrade" o "Connection: Keep-Alive".');
+  }
+
+  if (/\[(delay_|instant_)?split\]\s*$/i.test(trimmed)) {
+    warnings.push('El payload termina en [split] sin contenido posterior.');
+  }
+
+  return {
+    ok: true,
+    valid: errors.length === 0,
+    errors,
+    warnings,
+    placeholders_found: [...placeholdersSet],
+    stats: {
+      length: payload.length,
+      splits: splitCount,
+      has_crlf: hasCrlf,
+      has_crlf_terminator: hasCrlfTerminator,
+      has_host: hasHost,
+      has_port: hasPort,
+      has_ua: hasUa
+    }
+  };
+}
+
+function normalizeHostKey(raw) {
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim().toLowerCase();
+  if (!s) return '';
+  if (s.includes('://')) {
+    try {
+      return new URL(s).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+  s = s.replace(/\/.*$/, '').replace(/:\d+$/, '').trim();
+  return s;
+}
+
+function extractCatalogServerMatchKeys(srv) {
+  const ids = new Set();
+  const hosts = new Set();
+  if (!srv || typeof srv !== 'object') return { ids, hosts };
+
+  for (const idCandidate of [srv.id, srv.server_id, srv.auspex_server_id]) {
+    if (typeof idCandidate === 'string' && idCandidate.trim()) {
+      ids.add(idCandidate.trim());
+    }
+  }
+  for (const hostCandidate of [srv.host, srv.server, srv.server_host, srv.domain, srv.ip, srv.checkuser_url]) {
+    const h = normalizeHostKey(hostCandidate);
+    if (h) hosts.add(h);
+  }
+  return { ids, hosts };
+}
+
+function collectCatalogServersFromState(catalogStateData) {
+  const collected = [];
+  if (!catalogStateData || typeof catalogStateData !== 'object') return collected;
+
+  const pushRegionList = (regions) => {
+    if (!Array.isArray(regions)) return 0;
+    let added = 0;
+    for (const reg of regions) {
+      if (reg && Array.isArray(reg.servers)) {
+        for (const s of reg.servers) {
+          if (s && typeof s === 'object') {
+            collected.push(s);
+            added += 1;
+          }
+        }
+      }
+    }
+    return added;
+  };
+
+  const published = catalogStateData.published;
+  if (published && typeof published === 'object') {
+    const fromNodeRegions = pushRegionList(published.node_regions);
+    if (fromNodeRegions === 0) {
+      pushRegionList(published.regions);
+    }
+    if (Array.isArray(published.servers)) {
+      for (const s of published.servers) {
+        if (s && typeof s === 'object') collected.push(s);
+      }
+    }
+  }
+
+  // Fallback si el payload solo trae draft o servers raíz
+  if (collected.length === 0) {
+    const draft = catalogStateData.draft;
+    if (draft && typeof draft === 'object') {
+      const fromDraftNodeRegions = pushRegionList(draft.node_regions);
+      if (fromDraftNodeRegions === 0) {
+        pushRegionList(draft.regions);
+      }
+      if (Array.isArray(draft.servers)) {
+        for (const s of draft.servers) {
+          if (s && typeof s === 'object') collected.push(s);
+        }
+      }
+    }
+    if (Array.isArray(catalogStateData.servers)) {
+      for (const s of catalogStateData.servers) {
+        if (s && typeof s === 'object') collected.push(s);
+      }
+    }
+  }
+
+  // Incluir telemetría viva (live_status.servers como array o mapa { [id]: {...} })
+  const liveServers = catalogStateData.live_status?.servers ?? catalogStateData.live?.servers;
+  if (Array.isArray(liveServers)) {
+    for (const s of liveServers) {
+      if (s && typeof s === 'object') {
+        collected.push({ ...s, _fromLiveStatus: true });
+      }
+    }
+  } else if (liveServers && typeof liveServers === 'object') {
+    for (const [key, val] of Object.entries(liveServers)) {
+      if (val && typeof val === 'object') {
+        collected.push({ id: val.id || val.server_id || key, ...val, _fromLiveStatus: true });
+      }
+    }
+  }
+
+  return collected;
+}
+
+function buildAuspexSyncSummary(auspexOverviewResult, catalogStateData) {
+  if (!auspexOverviewResult) {
+    return {
+      configured: false,
+      reachable: false,
+      in_sync: null,
+      auspex_online_count: 0,
+      auspex_draining_count: 0,
+      auspex_server_ids: [],
+      catalog_auspex_count: 0,
+      missing_in_catalog: [],
+      extra_in_catalog: []
+    };
+  }
+  if (!auspexOverviewResult.ok || !auspexOverviewResult.data) {
+    return {
+      configured: true,
+      reachable: false,
+      in_sync: false,
+      auspex_online_count: 0,
+      auspex_draining_count: 0,
+      auspex_server_ids: [],
+      catalog_auspex_count: 0,
+      missing_in_catalog: [],
+      extra_in_catalog: []
+    };
+  }
+
+  const auspexServers = Array.isArray(auspexOverviewResult.data.servers)
+    ? auspexOverviewResult.data.servers
+    : Array.isArray(auspexOverviewResult.data.nodes)
+      ? auspexOverviewResult.data.nodes
+      : [];
+
+  const publishableAuspex = auspexServers.filter((s) => s && (s.status === 'ONLINE' || s.status === 'DRAINING'));
+  const auspexOnlineCount = publishableAuspex.filter((s) => s.status === 'ONLINE').length;
+  const auspexDrainingCount = publishableAuspex.filter((s) => s.status === 'DRAINING').length;
+  const auspexIds = publishableAuspex.map((s) => String(s.server_id || s.id)).filter(Boolean);
+  const auspexIdSet = new Set(auspexIds);
+  const auspexHostSet = new Set(
+    publishableAuspex
+      .map((s) => normalizeHostKey(s.host || s.domain || s.server))
+      .filter(Boolean)
+  );
+
+  const catalogServers = collectCatalogServersFromState(catalogStateData);
+  const catalogAllIds = new Set();
+  const catalogAllHosts = new Set();
+  const catalogAuspexMap = new Map();
+
+  for (const srv of catalogServers) {
+    const { ids, hosts } = extractCatalogServerMatchKeys(srv);
+    for (const id of ids) catalogAllIds.add(id);
+    for (const h of hosts) catalogAllHosts.add(h);
+
+    const origin = String(srv.source || srv.origin || srv.managed_by || '').toUpperCase();
+    const isAuspexManaged = origin === 'AUSPEX' || (srv._fromLiveStatus && origin !== 'MANUAL');
+    if (isAuspexManaged) {
+      const canonicalId = String(srv.id || srv.server_id || srv.auspex_server_id || [...hosts][0] || '').trim();
+      if (canonicalId && !catalogAuspexMap.has(canonicalId)) {
+        catalogAuspexMap.set(canonicalId, { canonicalId, ids, hosts });
+      } else if (canonicalId) {
+        const existing = catalogAuspexMap.get(canonicalId);
+        for (const id of ids) existing.ids.add(id);
+        for (const h of hosts) existing.hosts.add(h);
+      }
+    }
+  }
+
+  // Deduplicar si el mismo nodo aparece en published (por id o host) y en live_status
+  const dedupedCatalogAuspex = [];
+  for (const entry of catalogAuspexMap.values()) {
+    const alreadyMerged = dedupedCatalogAuspex.find((prev) => {
+      for (const id of entry.ids) if (prev.ids.has(id)) return true;
+      for (const h of entry.hosts) if (prev.hosts.has(h)) return true;
+      return false;
+    });
+    if (alreadyMerged) {
+      for (const id of entry.ids) alreadyMerged.ids.add(id);
+      for (const h of entry.hosts) alreadyMerged.hosts.add(h);
+    } else {
+      dedupedCatalogAuspex.push(entry);
+    }
+  }
+
+  const missingInCatalog = [];
+  for (const srv of publishableAuspex) {
+    const id = String(srv.server_id || srv.id || '').trim();
+    if (!id) continue;
+    const hostKey = normalizeHostKey(srv.host || srv.domain || srv.server);
+    const matchedById = catalogAllIds.has(id);
+    const matchedByHost = Boolean(hostKey && catalogAllHosts.has(hostKey));
+    if (!matchedById && !matchedByHost) {
+      missingInCatalog.push(id);
+    }
+  }
+
+  const extraInCatalog = [];
+  for (const entry of dedupedCatalogAuspex) {
+    let matchedInAuspex = false;
+    for (const id of entry.ids) {
+      if (auspexIdSet.has(id)) {
+        matchedInAuspex = true;
+        break;
+      }
+    }
+    if (!matchedInAuspex) {
+      for (const h of entry.hosts) {
+        if (auspexHostSet.has(h)) {
+          matchedInAuspex = true;
+          break;
+        }
+      }
+    }
+    if (!matchedInAuspex) {
+      extraInCatalog.push(entry.canonicalId);
+    }
+  }
+
+  return {
+    configured: true,
+    reachable: true,
+    target: auspexOverviewResult.target || 'primary',
+    failover: Boolean(auspexOverviewResult.failover),
+    auspex_online_count: auspexOnlineCount,
+    auspex_draining_count: auspexDrainingCount,
+    auspex_server_ids: auspexIds,
+    catalog_auspex_count: dedupedCatalogAuspex.length,
+    missing_in_catalog: missingInCatalog,
+    extra_in_catalog: extraInCatalog,
+    in_sync: missingInCatalog.length === 0 && extraInCatalog.length === 0
+  };
 }
 
 function createRateLimiter({ windowMs, max, getKey, message = 'Demasiadas solicitudes. Intenta nuevamente más tarde.' }) {
@@ -322,6 +849,35 @@ function createApp(options = {}) {
       timeoutMs: options.auspexTimeoutMs || 8000
     });
 
+  const catalogClient =
+    options.catalogClient ||
+    createCatalogClient({
+      baseUrl: options.catalogApiUrl ?? process.env.CATALOG_API_URL ?? 'https://api.joif.net',
+      secret: options.portalCatalogSecret ?? process.env.PORTAL_CATALOG_SECRET ?? '',
+      keyId: options.portalCatalogKeyId ?? process.env.PORTAL_CATALOG_KEY_ID ?? 'v1',
+      timeoutMs: options.catalogTimeoutMs || 12000,
+      uploadTimeoutMs: options.catalogUploadTimeoutMs || 120000,
+      maxApkBytes: options.maxApkBytes
+    });
+
+  const auditLog =
+    options.auditLog ||
+    createAuditLog({
+      filePath: options.auditLogPath,
+      dataDir: options.auditLogDir || (database.dbPath ? path.dirname(database.dbPath) : undefined),
+      telegramBotToken: options.telegramAlertBotToken ?? process.env.TELEGRAM_BOT_TOKEN ?? '',
+      telegramChatId: options.telegramAlertChatId ?? process.env.TELEGRAM_ALERT_CHAT_ID ?? '',
+      fetcher: options.telegramAlertFetcher
+    });
+
+  const cfAccessVerifier =
+    options.cfAccessVerifier ||
+    createCfAccessVerifier({
+      teamDomain: options.cfAccessTeamDomain ?? process.env.CF_ACCESS_TEAM_DOMAIN ?? '',
+      aud: options.cfAccessAud ?? process.env.CF_ACCESS_AUD ?? '',
+      fetcher: options.cfAccessFetcher
+    });
+
   if (options.autoStartTelegram !== false) {
     telegramService.init().catch((err) => console.warn('[TELEGRAM-BOT] Error al iniciar:', err.message));
   }
@@ -330,40 +886,8 @@ function createApp(options = {}) {
 
   app.disable('x-powered-by');
   app.set('trust proxy', false);
-  app.use(
-    express.json({
-      limit: '512kb',
-      verify: (req, _res, buf) => {
-        req.rawBody = buf.toString('utf8');
-      }
-    })
-  );
 
-  // CloudFront / Static Assets Caching (1 hora para HTML con stale-while-revalidate, 7 días para estáticos)
-  app.use(
-    express.static(path.resolve(__dirname, 'public'), {
-      maxAge: '1d',
-      setHeaders: (res, filePath) => {
-        if (filePath.endsWith('.html')) {
-          res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
-        } else {
-          res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
-        }
-      }
-    })
-  );
-
-  // Healthcheck para Portainer y Docker
-  app.get('/health', (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.status(200).json({
-      status: 'ok',
-      uptime: Math.round(process.uptime()),
-      timestamp: new Date().toISOString()
-    });
-  });
-
-  // No-Cache estricto para APIs dinámicas
+  // No-Cache estricto para APIs dinámicas (se aplica antes de rutas streaming y JSON)
   app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
@@ -373,6 +897,12 @@ function createApp(options = {}) {
 
   // IP real del cliente blindada contra spoofing
   const getClientIp = (req) => getClientIpFromRequest(req, trustProxy);
+
+  const getAuditActor = (req) => {
+    if (req.cfAccess?.email) return `cf:${req.cfAccess.email}`;
+    if (req.admin?.auth === 'password') return 'admin:password';
+    return 'admin:jwt';
+  };
 
   // Rate limiters por IP real
   const rlConfig = options.rateLimits || {};
@@ -503,9 +1033,25 @@ function createApp(options = {}) {
   };
 
   // Middleware de Admin ESTRICTO: solo acepta JWT firmado de admin o x-admin-password (scrypt).
+  // Si CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD están configurados, valida además Cf-Access-Jwt-Assertion.
   // JAMÁS acepta api_keys de Reseller (joif_live_*, bc_live_* o x-api-key).
   const requireAdmin = async (req, res, next) => {
     try {
+      if (cfAccessVerifier.enabled) {
+        const cfJwt = typeof req.headers['cf-access-jwt-assertion'] === 'string'
+          ? req.headers['cf-access-jwt-assertion']
+          : '';
+        const cfCheck = await cfAccessVerifier.verify(cfJwt);
+        if (!cfCheck.valid) {
+          return res.status(401).json({
+            ok: false,
+            error: 'Token de Cloudflare Access faltante o inválido.',
+            code: 'CF_ACCESS_INVALID'
+          });
+        }
+        req.cfAccess = { email: cfCheck.email, sub: cfCheck.sub };
+      }
+
       const authHeader = typeof req.headers['authorization'] === 'string' ? req.headers['authorization'] : '';
       const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       const adminPassHeader = typeof req.headers['x-admin-password'] === 'string' ? req.headers['x-admin-password'] : '';
@@ -598,6 +1144,153 @@ function createApp(options = {}) {
     }
     return sendSafeServerError(res, context, err);
   };
+
+  const handleCatalogError = (res, context, err) => {
+    if (err instanceof CatalogClientError) {
+      const status = err.status || 503;
+      if (status >= 500 && status !== 502 && status !== 503 && status !== 504) {
+        return sendSafeServerError(res, context, err);
+      }
+      if (res.headersSent) return;
+      return res.status(status).json({
+        ok: false,
+        error: err.message,
+        code: err.code || 'CATALOG_ERROR'
+      });
+    }
+    return sendSafeServerError(res, context, err);
+  };
+
+  // ==========================================
+  // RUTA STREAMING OTA APK (MONTADA ANTES DE express.json() — HASTA 60 MB SIN CARGAR EN RAM)
+  // ==========================================
+  app.put('/api/admin/catalog/apk', adminApiLimiter, requireAdmin, async (req, res) => {
+    const rawChannel = req.query.channel === undefined || req.query.channel === null || String(req.query.channel).trim() === ''
+      ? 'prod'
+      : String(req.query.channel).trim().toLowerCase();
+    const channel = rawChannel;
+    const rawVersionCode = req.query.version_code ?? req.query.versionCode;
+    const versionCode = Number(rawVersionCode);
+    const versionName = String(req.query.version_name ?? req.query.versionName ?? '').trim();
+
+    const fields = {};
+    if (channel !== 'prod' && channel !== 'beta') {
+      fields.channel = 'Canal inválido. Valores permitidos: prod o beta.';
+    }
+    if (!Number.isInteger(versionCode) || versionCode < 1 || versionCode > 2147483647) {
+      fields.version_code = 'Debe ser un entero positivo válido.';
+    }
+    if (!/^[a-zA-Z0-9._+-]{1,64}$/.test(versionName)) {
+      fields.version_name = 'Versión inválida (1-64 caracteres ej. 2.4.0).';
+    }
+    if (Object.keys(fields).length > 0) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Parámetros de subida APK inválidos.',
+        code: 'FIELD_INVALID',
+        fields
+      });
+    }
+
+    const actor = getAuditActor(req);
+    const clientIp = getClientIp(req);
+    const resourceId = `${channel}:${versionName} (${versionCode})`;
+
+    try {
+      const result = await catalogClient.streamApkUpload(req, {
+        channel,
+        versionCode,
+        versionName
+      });
+
+      const sizeMb = ((Number(result.bytes_streamed) || 0) / (1024 * 1024)).toFixed(2);
+      auditLog.record({
+        actor,
+        ip: clientIp,
+        action: 'CATALOG_APK_UPLOADED',
+        resource_id: resourceId,
+        summary: result.ok
+          ? `APK OTA subida (${channel} v${versionName} code ${versionCode}, ${sizeMb} MB)`
+          : `Fallo subiendo APK OTA (${channel} v${versionName}, HTTP ${result.status})`,
+        result: result.ok ? 'OK' : 'ERROR'
+      });
+
+      if (result.ok) {
+        void auditLog.sendTelegramForensicAlert(
+          `📦 Nueva APK OTA subida desde panel.joif.net\n` +
+          `• Canal: ${channel}\n` +
+          `• Versión: ${versionName} (code ${versionCode})\n` +
+          `• Tamaño: ${sizeMb} MB\n` +
+          `• Actor: ${actor} | IP: ${clientIp}`
+        );
+      }
+
+      return res.status(result.status).json(result.data);
+    } catch (err) {
+      if (err instanceof CatalogClientError && err.status === 413) {
+        auditLog.record({
+          actor,
+          ip: clientIp,
+          action: 'CATALOG_APK_UPLOADED',
+          resource_id: resourceId,
+          summary: `Subida APK rechazada por exceder 60 MB (${channel} v${versionName})`,
+          result: 'DENIED'
+        });
+        if (!res.headersSent) {
+          res.setHeader('Connection', 'close');
+          return res.status(413).json({
+            ok: false,
+            error: err.message,
+            code: err.code || 'APK_TOO_LARGE'
+          });
+        }
+        return;
+      }
+      auditLog.record({
+        actor,
+        ip: clientIp,
+        action: 'CATALOG_APK_UPLOADED',
+        resource_id: resourceId,
+        summary: `Error subiendo APK OTA (${err?.code || 'CATALOG_ERROR'})`,
+        result: 'ERROR'
+      });
+      return handleCatalogError(res, 'CATALOG_APK_UPLOAD', err);
+    }
+  });
+
+  // Límite estricto 2mb en JSON global (las subidas binarias OTA pasan por la ruta streaming superior)
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        req.rawBody = buf.toString('utf8');
+      }
+    })
+  );
+
+  // CloudFront / Static Assets Caching (1 hora para HTML con stale-while-revalidate, 7 días para estáticos)
+  app.use(
+    express.static(path.resolve(__dirname, 'public'), {
+      maxAge: '1d',
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.html')) {
+          res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+        } else {
+          res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+        }
+      }
+    })
+  );
+
+  // Healthcheck para Portainer y Docker
+  app.get('/health', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      status: 'ok',
+      uptime: Math.round(process.uptime()),
+      timestamp: new Date().toISOString()
+    });
+  });
 
   // ==========================================
   // RUTAS PÚBLICAS
@@ -969,14 +1662,39 @@ function createApp(options = {}) {
       if (verifyAdminPassword(password, storedHash)) {
         clearAdminAuthFailures(clientIp);
         const jwtSecret = await getJwtSecret();
-        const token = signAdminToken({ role: 'admin', exp: Date.now() + 24 * 60 * 60 * 1000 }, jwtSecret);
-        return res.json({ success: true, token });
+        const now = Date.now();
+        const expiresAt = now + ADMIN_SESSION_TTL_MS;
+        const token = signAdminToken({ role: 'admin', iat: now, exp: expiresAt }, jwtSecret);
+        return res.json({
+          success: true,
+          token,
+          expires_at: expiresAt,
+          expires_in_seconds: Math.floor(ADMIN_SESSION_TTL_MS / 1000)
+        });
       }
 
       recordAdminAuthFailure(clientIp);
       return res.status(401).json({ error: 'Contraseña de administrador incorrecta.' });
     } catch (err) {
       return sendSafeServerError(res, 'ADMIN_LOGIN', err);
+    }
+  });
+
+  // Renovación limpia de sesión JWT admin (8h frescas)
+  app.post('/api/admin/refresh', requireAdmin, async (req, res) => {
+    try {
+      const jwtSecret = await getJwtSecret();
+      const now = Date.now();
+      const expiresAt = now + ADMIN_SESSION_TTL_MS;
+      const token = signAdminToken({ role: 'admin', iat: now, exp: expiresAt }, jwtSecret);
+      return res.json({
+        success: true,
+        token,
+        expires_at: expiresAt,
+        expires_in_seconds: Math.floor(ADMIN_SESSION_TTL_MS / 1000)
+      });
+    } catch (err) {
+      return sendSafeServerError(res, 'ADMIN_REFRESH', err);
     }
   });
 
@@ -1224,6 +1942,14 @@ function createApp(options = {}) {
         max_capacity: capNum,
         catalog_cfg
       });
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'AUSPEX_SERVER_CREATED',
+        resource_id: server_id.trim(),
+        summary: `Alta de VPS ${server_id.trim()} (${normalizedTier}, cap=${capNum})`,
+        result: result.ok ? 'OK' : 'ERROR'
+      });
       return res.status(result.status).json(result.data);
     } catch (err) {
       return handleAuspexError(res, 'AUSPEX_SERVERS_CREATE', err);
@@ -1249,6 +1975,14 @@ function createApp(options = {}) {
       }
 
       const result = await auspexClient.drainServer(serverId, { drain_in_hours: hours });
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'AUSPEX_SERVER_DRAINED',
+        resource_id: serverId,
+        summary: `Drain programado para VPS ${serverId} en ${hours}h`,
+        result: result.ok ? 'OK' : 'ERROR'
+      });
       return res.status(result.status).json(result.data);
     } catch (err) {
       return handleAuspexError(res, 'AUSPEX_SERVER_DRAIN', err);
@@ -1285,6 +2019,14 @@ function createApp(options = {}) {
         return res.status(400).json({ ok: false, error: 'serverId inválido.', code: 'FIELD_INVALID' });
       }
       const result = await auspexClient.deleteServer(serverId);
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'AUSPEX_SERVER_DELETED',
+        resource_id: serverId,
+        summary: `Eliminación de VPS ${serverId} en Auspex`,
+        result: result.ok ? 'OK' : 'ERROR'
+      });
       return res.status(result.status).json(result.data);
     } catch (err) {
       return handleAuspexError(res, 'AUSPEX_SERVER_DELETE', err);
@@ -1391,6 +2133,18 @@ function createApp(options = {}) {
       }
 
       const result = await auspexClient.createUser(cleanPayload);
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'AUSPEX_USER_CREATED',
+        resource_id: isMultiHwid
+          ? (result.data?.subscription_id || cleanPayload.subscription_id || `multi-hwid(${cleanPayload.hwids.length})`)
+          : cleanPayload.username,
+        summary: isMultiHwid
+          ? `Creación paquete Multi-HWID (${cleanPayload.hwids.length} dispositivos, tier=${cleanPayload.tier || 'VIP'})`
+          : `Creación usuario ${cleanPayload.username} (tier=${cleanPayload.tier || 'VIP'}, días=${cleanPayload.days || 30})`,
+        result: result.ok ? 'OK' : 'ERROR'
+      });
       return res.status(result.status).json(result.data);
     } catch (err) {
       return handleAuspexError(res, 'AUSPEX_USERS_CREATE', err);
@@ -1433,6 +2187,14 @@ function createApp(options = {}) {
         payload.reason = req.body.reason.trim().slice(0, 250);
       }
       const result = await auspexClient.banUser(userId, payload);
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'AUSPEX_USER_BANNED',
+        resource_id: userId,
+        summary: `Usuario ${userId} baneado en Auspex${payload.reason ? ` (${payload.reason})` : ''}`,
+        result: result.ok ? 'OK' : 'ERROR'
+      });
       return res.status(result.status).json(result.data);
     } catch (err) {
       return handleAuspexError(res, 'AUSPEX_USER_BAN', err);
@@ -1506,9 +2268,253 @@ function createApp(options = {}) {
   app.post('/api/admin/auspex/publish-catalog', requireAdmin, async (req, res) => {
     try {
       const result = await auspexClient.request('POST', '/api/v1/admin/publish-catalog', {});
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'AUSPEX_CATALOG_PUBLISHED',
+        resource_id: 'catalog',
+        summary: result.ok
+          ? `Sincronización manual Auspex -> api.joif.net (${result.data?.serversCount ?? 0} nodos)`
+          : `Error sincronizando Auspex -> api.joif.net (HTTP ${result.status})`,
+        result: result.ok ? 'OK' : 'ERROR'
+      });
       return res.status(result.status).json(result.data);
     } catch (err) {
       return handleAuspexError(res, 'AUSPEX_PUBLISH_CATALOG', err);
+    }
+  });
+
+  // ==========================================
+  // RUTAS ADMIN DE CATÁLOGO UNIFICADO (PROXY HMAC -> api.joif.net) Y AUDITORÍA
+  // ==========================================
+
+  // 1. Estado completo del catálogo + latencia real de api.joif.net + sincronía Auspex
+  app.get('/api/admin/catalog/state', requireAdmin, async (req, res) => {
+    try {
+      const [stateSettled, healthSettled, auspexSettled] = await Promise.allSettled([
+        catalogClient.getState(),
+        catalogClient.checkHealth(),
+        auspexClient.isConfigured() ? auspexClient.getOverview() : Promise.resolve(null)
+      ]);
+
+      if (stateSettled.status === 'rejected') {
+        return handleCatalogError(res, 'CATALOG_STATE', stateSettled.reason);
+      }
+
+      const stateResult = stateSettled.value;
+      const edgeHealth = healthSettled.status === 'fulfilled'
+        ? healthSettled.value
+        : { ok: false, status: 0, latency_ms: 0, url: catalogClient.baseUrl, error: 'HEALTH_CHECK_FAILED' };
+
+      if (!stateResult.ok) {
+        const errBody = stateResult.data && typeof stateResult.data === 'object' ? { ...stateResult.data } : { ok: false };
+        errBody.edge_health = edgeHealth;
+        return res.status(stateResult.status).json(errBody);
+      }
+
+      const auspexOverview = auspexSettled.status === 'fulfilled'
+        ? auspexSettled.value
+        : { ok: false, status: 503, data: null };
+
+      const statePayload = stateResult.data && typeof stateResult.data === 'object' ? { ...stateResult.data } : {};
+      statePayload.edge_health = edgeHealth;
+      statePayload.auspex_sync = buildAuspexSyncSummary(auspexOverview, statePayload);
+
+      return res.status(200).json(statePayload);
+    } catch (err) {
+      return handleCatalogError(res, 'CATALOG_STATE', err);
+    }
+  });
+
+  // 2. Guardar borrador con draft_revision (propaga 409 Conflict si hubo edición concurrente)
+  app.put('/api/admin/catalog/draft', requireAdmin, async (req, res) => {
+    try {
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'El borrador del catálogo debe ser un objeto JSON válido.',
+          code: 'FIELD_INVALID',
+          fields: { body: 'Se requiere un objeto JSON válido.' }
+        });
+      }
+
+      const result = await catalogClient.saveDraft(body);
+      const rev = result.data?.draft_revision ?? body.draft_revision ?? 'draft';
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'CATALOG_DRAFT_SAVED',
+        resource_id: String(rev),
+        summary: result.ok
+          ? `Borrador de catálogo guardado (revisión ${rev})`
+          : result.status === 409
+            ? `Conflicto 409 al guardar borrador (revisión enviada: ${body.draft_revision ?? 'N/A'})`
+            : `Error guardando borrador de catálogo (HTTP ${result.status})`,
+        result: result.ok ? 'OK' : (result.status === 409 ? 'CONFLICT' : 'ERROR')
+      });
+
+      return res.status(result.status).json(result.data);
+    } catch (err) {
+      return handleCatalogError(res, 'CATALOG_DRAFT_PUT', err);
+    }
+  });
+
+  // 3. Publicación atómica del catálogo en Worker + Audit Log + Alerta Forense Telegram
+  app.post('/api/admin/catalog/publish', requireAdmin, async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      const actor = getAuditActor(req);
+      const clientIp = getClientIp(req);
+
+      const result = await catalogClient.publish(body);
+      const version = result.data?.version ?? result.data?.catalog_version ?? result.data?.published_version ?? '?';
+
+      auditLog.record({
+        actor,
+        ip: clientIp,
+        action: 'CATALOG_PUBLISHED',
+        resource_id: `v${version}`,
+        summary: result.ok
+          ? `Catálogo v${version} publicado desde panel.joif.net`
+          : `Error publicando catálogo (HTTP ${result.status})`,
+        result: result.ok ? 'OK' : (result.status === 409 ? 'CONFLICT' : 'ERROR')
+      });
+
+      if (result.ok) {
+        void auditLog.sendTelegramForensicAlert(
+          `📢 Catálogo v${version} publicado desde panel.joif.net\n` +
+          `• Actor: ${actor}\n` +
+          `• IP: ${clientIp}`
+        );
+      }
+
+      return res.status(result.status).json(result.data);
+    } catch (err) {
+      return handleCatalogError(res, 'CATALOG_PUBLISH', err);
+    }
+  });
+
+  // 4. Listar últimos 10 snapshots de R2
+  app.get('/api/admin/catalog/history', requireAdmin, async (req, res) => {
+    try {
+      let limit;
+      if (req.query.limit !== undefined && req.query.limit !== '') {
+        const parsed = Number(req.query.limit);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
+          return res.status(400).json({
+            ok: false,
+            error: 'El parámetro limit debe ser un entero entre 1 y 50.',
+            code: 'FIELD_INVALID',
+            fields: { limit: 'Debe ser un entero entre 1 y 50.' }
+          });
+        }
+        limit = parsed;
+      }
+
+      const result = await catalogClient.getHistory(limit);
+      if (result.ok && result.data && typeof result.data === 'object' && !Array.isArray(result.data)) {
+        const normalized = { ...result.data };
+        if (!Array.isArray(normalized.snapshots) && !Array.isArray(normalized.history) && !Array.isArray(normalized.items)) {
+          normalized.snapshots = [];
+        }
+        return res.status(result.status).json(normalized);
+      }
+      return res.status(result.status).json(result.data);
+    } catch (err) {
+      return handleCatalogError(res, 'CATALOG_HISTORY', err);
+    }
+  });
+
+  // 5. Rollback en Worker (crea nueva versión vN+1) + Audit Log + Alerta Forense Telegram
+  app.post('/api/admin/catalog/rollback', requireAdmin, async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      let targetVersion = NaN;
+      const rawVer = body.target_version ?? body.version;
+
+      if (rawVer !== undefined && rawVer !== null && String(rawVer).trim() !== '') {
+        const strVer = String(rawVer).trim();
+        if (/^\d+$/.test(strVer)) {
+          targetVersion = Number(strVer);
+        }
+      } else if (typeof body.snapshot_key === 'string' && body.snapshot_key.trim()) {
+        const match = body.snapshot_key.trim().match(/^catalog-history\/v(\d+)\.json$/);
+        if (match) {
+          targetVersion = Number(match[1]);
+        }
+      }
+
+      if (!Number.isInteger(targetVersion) || targetVersion < 1) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Debes especificar una target_version entera >= 1 o un snapshot_key válido (catalog-history/vN.json).',
+          code: 'FIELD_INVALID',
+          fields: { target_version: 'Debe ser un entero >= 1 (o snapshot_key catalog-history/vN.json).' }
+        });
+      }
+
+      const actor = getAuditActor(req);
+      const clientIp = getClientIp(req);
+      const result = await catalogClient.rollback({ target_version: targetVersion });
+      const newVersion = result.data?.version ?? result.data?.new_version ?? result.data?.catalog_version ?? '?';
+
+      auditLog.record({
+        actor,
+        ip: clientIp,
+        action: 'CATALOG_ROLLBACK',
+        resource_id: `v${newVersion}`,
+        summary: result.ok
+          ? `Rollback hacia v${targetVersion} publicado como v${newVersion}`
+          : `Error ejecutando rollback hacia v${targetVersion} (HTTP ${result.status})`,
+        result: result.ok ? 'OK' : 'ERROR'
+      });
+
+      if (result.ok) {
+        void auditLog.sendTelegramForensicAlert(
+          `⏪ Rollback de catálogo ejecutado desde panel.joif.net (objetivo: v${targetVersion} → v${newVersion})\n` +
+          `• Actor: ${actor}\n` +
+          `• IP: ${clientIp}`
+        );
+      }
+
+      return res.status(result.status).json(result.data);
+    } catch (err) {
+      return handleCatalogError(res, 'CATALOG_ROLLBACK', err);
+    }
+  });
+
+  // 6. Validador / linter rápido de placeholders de payload SSH/WS
+  app.post('/api/admin/catalog/validate-payload', requireAdmin, (req, res) => {
+    try {
+      const payload = req.body?.payload;
+      if (typeof payload !== 'string') {
+        return res.status(400).json({
+          ok: false,
+          error: 'El campo payload es obligatorio y debe ser un string.',
+          code: 'FIELD_INVALID',
+          fields: { payload: 'Debe ser una cadena de texto.' }
+        });
+      }
+      return res.status(200).json(validateVpnPayload(payload));
+    } catch (err) {
+      return sendSafeServerError(res, 'CATALOG_VALIDATE_PAYLOAD', err);
+    }
+  });
+
+  // 7. Últimos 100 eventos críticos de auditoría
+  app.get('/api/admin/audit-log', requireAdmin, (req, res) => {
+    try {
+      const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 100;
+      const limit = Number.isInteger(rawLimit) && rawLimit >= 1 ? Math.min(100, rawLimit) : 100;
+      const events = auditLog.getRecent(limit);
+      return res.status(200).json({
+        ok: true,
+        count: events.length,
+        events
+      });
+    } catch (err) {
+      return sendSafeServerError(res, 'ADMIN_AUDIT_LOG', err);
     }
   });
 
@@ -2043,7 +3049,7 @@ function createApp(options = {}) {
   // Manejador seguro de errores de parseo JSON y errores no controlados
   app.use((err, req, res, _next) => {
     if (err && err.type === 'entity.too.large') {
-      return res.status(413).json({ error: 'Payload demasiado grande (máximo 512kb).', code: 'PAYLOAD_TOO_LARGE' });
+      return res.status(413).json({ error: 'Payload demasiado grande (máximo 2mb).', code: 'PAYLOAD_TOO_LARGE' });
     }
     if (err && err.type === 'entity.parse.failed') {
       return res.status(400).json({ error: 'JSON malformado en el cuerpo de la solicitud.', code: 'INVALID_JSON' });
@@ -2063,7 +3069,7 @@ function createApp(options = {}) {
     if (telegramService && typeof telegramService.stopPolling === 'function') telegramService.stopPolling();
   };
 
-  return { app, database, antibot, telegramService, auspexClient, closeResources };
+  return { app, database, antibot, telegramService, auspexClient, catalogClient, auditLog, closeResources };
 }
 
 if (require.main === module) {
@@ -2089,5 +3095,9 @@ module.exports = {
   computeTrafficLight,
   sendSafeServerError,
   signAdminToken,
-  verifyAdminToken
+  verifyAdminToken,
+  createCfAccessVerifier,
+  validateVpnPayload,
+  buildAuspexSyncSummary,
+  ADMIN_SESSION_TTL_MS
 };
