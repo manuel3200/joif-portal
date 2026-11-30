@@ -33,6 +33,7 @@ services:
       - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_ALERT_CHAT_ID=${TELEGRAM_ALERT_CHAT_ID:-}
+      - TELEGRAM_AUDIT_THREAD_ID=${TELEGRAM_AUDIT_THREAD_ID:-}
     volumes:
       - portal_data:/app/data
     healthcheck:

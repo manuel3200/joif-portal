@@ -867,6 +867,7 @@ function createApp(options = {}) {
       dataDir: options.auditLogDir || (database.dbPath ? path.dirname(database.dbPath) : undefined),
       telegramBotToken: options.telegramAlertBotToken ?? process.env.TELEGRAM_BOT_TOKEN ?? '',
       telegramChatId: options.telegramAlertChatId ?? process.env.TELEGRAM_ALERT_CHAT_ID ?? '',
+      telegramThreadId: options.telegramAlertThreadId ?? process.env.TELEGRAM_AUDIT_THREAD_ID ?? '',
       fetcher: options.telegramAlertFetcher
     });
 

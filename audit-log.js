@@ -9,6 +9,12 @@ const DEFAULT_RECENT_WINDOW = 500;
 const DEFAULT_HISTORY_MAX_BYTES = 5 * 1024 * 1024; // Rotación cada 5 MB
 const DEFAULT_MAX_ROTATED_FILES = 5;
 
+function parseThreadId(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const num = Number(String(value).trim());
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
 /**
  * Redacta cualquier posible secreto antes de persistir en disco o enviar por API/Telegram.
  */
@@ -63,6 +69,7 @@ function createAuditLog(options = {}) {
 
   const tgBotToken = () => String(options.telegramBotToken ?? process.env.TELEGRAM_BOT_TOKEN ?? '').trim();
   const tgChatId = () => String(options.telegramChatId ?? process.env.TELEGRAM_ALERT_CHAT_ID ?? '').trim();
+  const tgThreadId = () => parseThreadId(options.telegramThreadId ?? process.env.TELEGRAM_AUDIT_THREAD_ID);
   const fetcher = options.fetcher || null;
 
   try {
@@ -186,14 +193,20 @@ function createAuditLog(options = {}) {
     const httpFetch = fetcher || global.fetch;
 
     try {
+      const threadId = tgThreadId();
+      const payload = {
+        chat_id: chatId,
+        text: safeText,
+        disable_web_page_preview: true
+      };
+      if (threadId !== null) {
+        payload.message_thread_id = threadId;
+      }
+
       const res = await httpFetch(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: safeText,
-          disable_web_page_preview: true
-        }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(6000)
       });
 

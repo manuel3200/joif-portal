@@ -1594,6 +1594,25 @@ test('Etapa 1B: Catálogo HMAC-SHA256, Proxy /api/admin/catalog/*, 409 Conflict,
     await new Promise((r) => setTimeout(r, 30));
     assert.ok(telegramAlerts.some((a) => a.text.includes('Catálogo v13 publicado desde panel.joif.net')));
     assert.ok(telegramAlerts.some((a) => a.text.includes('Rollback de catálogo') && a.text.includes('v14')));
+    assert.ok(telegramAlerts.every((a) => Object.hasOwn(a, 'message_thread_id') === false));
+
+    // Validar soporte de message_thread_id cuando TELEGRAM_AUDIT_THREAD_ID > 0
+    const topicAlerts = [];
+    const topicAudit = createAuditLog({
+      filePath: path.join(path.dirname(auditPath), 'audit-topic.json'),
+      telegramBotToken: '123456789:TEST_BOT_TOKEN_FOR_AUDIT_ALERTS_XYZ',
+      telegramChatId: '-1005952285623',
+      telegramThreadId: '4',
+      fetcher: async (_url, opts) => {
+        topicAlerts.push(JSON.parse(opts.body));
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+    });
+    const topicRes = await topicAudit.sendTelegramForensicAlert('Alerta auditoría en Topic 4');
+    assert.equal(topicRes.ok, true);
+    assert.equal(topicAlerts.length, 1);
+    assert.equal(topicAlerts[0].chat_id, '-1005952285623');
+    assert.equal(topicAlerts[0].message_thread_id, 4);
   });
 
   await t.test('6. POST /api/admin/catalog/validate-payload detecta placeholders, errores y advertencias', async () => {
