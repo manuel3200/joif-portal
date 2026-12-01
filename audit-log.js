@@ -26,7 +26,8 @@ function redactSecrets(input, { preserveNewlines = false } = {}) {
   text = text.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi, 'Bearer [REDACTED]');
   text = text.replace(/\b\d{6,12}:[A-Za-z0-9_-]{20,}\b/g, '[TELEGRAM_TOKEN_REDACTED]');
   text = text.replace(/scrypt\$[a-f0-9]+\$[a-f0-9]+/gi, 'scrypt$[REDACTED]');
-  text = text.replace(/(password|secret|token|api_key|apikey)\s*[:=]\s*([^\s,;]+)/gi, '$1=[REDACTED]');
+  text = text.replace(/("(?:password|secret|token|api_key|apikey|activation_code|activation_code_raw|ssh_pass|pass_enc|device_token)"\s*:\s*)"([^"]*)"/gi, '$1"[REDACTED]"');
+  text = text.replace(/(password|secret|token|api_key|apikey|activation_code|activation_code_raw|ssh_pass|pass_enc|device_token)\s*[:=]\s*([^\s,;]+)/gi, '$1=[REDACTED]');
   if (preserveNewlines) {
     return text.replace(/\0+/g, '').trim();
   }

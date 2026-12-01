@@ -156,6 +156,14 @@ function createAuspexClient({
       const safeId = assertSafeId(userId, SAFE_ENTITY_ID_RE, 'userId');
       return request('POST', `/api/v1/admin/users/${encodeURIComponent(safeId)}/ban`, { body: payload });
     },
+    resetBindingUser: async (userId, payload = {}) => {
+      const safeId = assertSafeId(userId, SAFE_ENTITY_ID_RE, 'userId');
+      return request('POST', `/api/v1/admin/users/${encodeURIComponent(safeId)}/reset-binding`, { body: payload });
+    },
+    transferUser: async (userId, payload = {}) => {
+      const safeId = assertSafeId(userId, SAFE_ENTITY_ID_RE, 'userId');
+      return request('POST', `/api/v1/admin/users/${encodeURIComponent(safeId)}/transfer`, { body: payload });
+    },
     updateSettings: (payload) => request('PATCH', '/api/v1/admin/settings', { body: payload }),
     backupNow: (payload = {}) => request('POST', '/api/v1/admin/backup-now', { body: payload })
   };

@@ -665,29 +665,81 @@
                         <button onclick="loadAuspexUsers()" class="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 font-bold text-amber-200">Reintentar</button>
                     </div>
 
-                    <!-- Formulario Crear Cuenta VIP (USERPASS / Multi-HWID) -->
+                    <!-- Aviso importante sobre HWID dependiente de firma / canal -->
+                    <div class="rounded-2xl p-4 border border-cyan-500/30 bg-cyan-500/10 text-cyan-100 text-xs flex items-start gap-3">
+                        <i class="fa-solid fa-shield-halved text-cyan-400 text-base mt-0.5 shrink-0"></i>
+                        <div class="space-y-1">
+                            <p class="font-bold text-cyan-300">Nota crítica de HWID y firma por canal de distribución</p>
+                            <p class="text-slate-300 leading-relaxed">El HWID mostrado depende del certificado/firma de cada canal (<b>OTA</b> vs <b>Amazon Appstore</b> vs <b>Play App Signing</b>). Para evitar errores de HWID antes de instalar, usa <b>VIP Seat (Código)</b> y entrega el código de activación de un solo uso al cliente.</p>
+                        </div>
+                    </div>
+
+                    <!-- Formulario Crear VIP Seat (Código / Prebound) / USERPASS -->
                     <div class="card-glass rounded-2xl p-6 border border-slate-800 space-y-4">
                         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
                             <div>
                                 <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
                                     <i class="fa-solid fa-crown text-amber-400"></i>
-                                    <span>Crear Cuenta VIP o Paquete Multi-HWID</span>
+                                    <span>Crear Asientos VIP (Código) / Pre-vinculado / USERPASS</span>
                                 </h3>
                                 <p class="text-xs text-slate-400 mt-0.5">Sincronización global instantánea en todos los VPS VIP del clúster.</p>
                             </div>
-                            <div class="inline-flex rounded-xl bg-slate-900 p-1 border border-slate-800 self-start">
-                                <button type="button" id="btnModeUserpass" onclick="toggleAuspexUserMode('USERPASS')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 transition">
-                                    USERPASS
+                            <div class="inline-flex flex-wrap rounded-xl bg-slate-900 p-1 border border-slate-800 self-start gap-1">
+                                <button type="button" id="btnModeVipSeatClaim" onclick="toggleAuspexUserMode('VIP_SEAT_CLAIM')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 transition">
+                                    VIP Seat (Código)
                                 </button>
-                                <button type="button" id="btnModeMultiHwid" onclick="toggleAuspexUserMode('MULTI_HWID')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition">
-                                    Paquete Multi-HWID
+                                <button type="button" id="btnModeVipSeatPrebound" onclick="toggleAuspexUserMode('VIP_SEAT_PREBOUND')" class="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition">
+                                    Pre-vinculado Multi-HWID
+                                </button>
+                                <button type="button" id="btnModeUserpass" onclick="toggleAuspexUserMode('USERPASS')" class="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition">
+                                    USERPASS
                                 </button>
                             </div>
                         </div>
 
                         <form id="auspexCreateUserForm" onsubmit="submitAuspexCreateUser(event)" class="space-y-4 text-xs">
+                            <!-- Campos VIP_SEAT (CLAIM_ANY_HWID / PREBOUND_HWID) -->
+                            <div id="auspexModeVipSeatFields" class="space-y-3">
+                                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                                    <div id="auspexSeatCountWrap">
+                                        <label class="block font-semibold text-slate-300 mb-1">Asientos <span class="text-rose-400">*</span></label>
+                                        <input type="number" id="auspexNewSeatsCount" min="1" max="500" value="1" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
+                                    </div>
+                                    <div>
+                                        <label class="block font-semibold text-slate-300 mb-1">Días de Vigencia</label>
+                                        <input type="number" id="auspexNewSeatDays" min="1" max="3650" value="30" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
+                                    </div>
+                                    <div>
+                                        <label class="block font-semibold text-slate-300 mb-1">Cuota GB <span class="text-slate-500">(0=∞)</span></label>
+                                        <input type="number" id="auspexNewSeatQuotaGb" min="0" max="100000" value="0" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
+                                    </div>
+                                    <div>
+                                        <label class="block font-semibold text-slate-300 mb-1">Máx. Trf/Ciclo</label>
+                                        <input type="number" id="auspexNewSeatMaxTransfers" min="0" max="50" value="2" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
+                                    </div>
+                                    <div>
+                                        <label class="block font-semibold text-slate-300 mb-1">Alias / Cliente</label>
+                                        <input type="text" id="auspexNewSeatAlias" placeholder="Ej: Cliente Juan" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-amber-500">
+                                    </div>
+                                    <div>
+                                        <label class="block font-semibold text-slate-300 mb-1">Reseller ID <span class="text-slate-500">(opc.)</span></label>
+                                        <input type="text" id="auspexNewSeatReseller" placeholder="res_01" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
+                                    </div>
+                                </div>
+                                <div id="auspexPreboundHwidsWrap" class="hidden grid grid-cols-1 lg:grid-cols-3 gap-3">
+                                    <div class="lg:col-span-2">
+                                        <label class="block font-semibold text-slate-300 mb-1">HWIDs Pre-vinculados (uno por línea) <span class="text-rose-400">*</span></label>
+                                        <textarea id="auspexNewSeatHwids" rows="3" placeholder="a1b2c3d4e5f60001&#10;a1b2c3d4e5f60002" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500"></textarea>
+                                    </div>
+                                    <div>
+                                        <label class="block font-semibold text-slate-300 mb-1">Subscription ID <span class="text-slate-500">(opcional)</span></label>
+                                        <input type="text" id="auspexNewSubId" placeholder="Ej: sub_pack_001" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
+                                    </div>
+                                </div>
+                            </div>
+
                             <!-- Campos USERPASS -->
-                            <div id="auspexModeUserpassFields" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                            <div id="auspexModeUserpassFields" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                                 <div>
                                     <label class="block font-semibold text-slate-300 mb-1">Username <span class="text-rose-400">*</span></label>
                                     <input type="text" id="auspexNewUsername" placeholder="vip_cliente01" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
@@ -710,30 +762,6 @@
                                 </div>
                             </div>
 
-                            <!-- Campos MULTI-HWID -->
-                            <div id="auspexModeMultiHwidFields" class="hidden grid grid-cols-1 lg:grid-cols-3 gap-3">
-                                <div class="lg:col-span-2">
-                                    <label class="block font-semibold text-slate-300 mb-1">Lista de HWIDs (uno por línea) <span class="text-rose-400">*</span></label>
-                                    <textarea id="auspexNewHwids" rows="3" placeholder="a1b2c3d4e5f60001&#10;a1b2c3d4e5f60002" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500"></textarea>
-                                </div>
-                                <div class="space-y-3">
-                                    <div class="grid grid-cols-2 gap-2">
-                                        <div>
-                                            <label class="block font-semibold text-slate-300 mb-1">Días</label>
-                                            <input type="number" id="auspexNewDaysHwid" min="1" max="3650" value="30" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
-                                        </div>
-                                        <div>
-                                            <label class="block font-semibold text-slate-300 mb-1">Alias</label>
-                                            <input type="text" id="auspexNewAliasHwid" placeholder="Familia López" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-amber-500">
-                                        </div>
-                                    </div>
-                                    <div>
-                                        <label class="block font-semibold text-slate-300 mb-1">Subscription ID <span class="text-slate-500">(opcional)</span></label>
-                                        <input type="text" id="auspexNewSubId" placeholder="Ej: sub_pack_001" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-white font-mono focus:outline-none focus:border-amber-500">
-                                    </div>
-                                </div>
-                            </div>
-
                             <div class="flex items-center justify-end">
                                 <button type="submit" id="btnAuspexCreateUser" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-extrabold text-xs transition shadow-lg shadow-amber-500/20 flex items-center gap-2">
                                     <i class="fa-solid fa-user-plus"></i>
@@ -742,16 +770,25 @@
                             </div>
                         </form>
 
-                        <!-- Resultado de creación -->
-                        <div id="auspexUserCreatedBox" class="hidden rounded-xl bg-slate-950 border border-amber-500/30 p-4 space-y-2">
-                            <div class="flex items-center justify-between gap-2">
-                                <span class="text-xs font-bold text-amber-400 flex items-center gap-2">
-                                    <i class="fa-solid fa-circle-check"></i> Credenciales / Suscripción Generada
-                                </span>
-                                <button type="button" onclick="copyAuspexCreatedResult()" class="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold text-xs transition">
-                                    <i class="fa-regular fa-copy mr-1"></i> Copiar
-                                </button>
+                        <!-- Resultado de un solo uso (Códigos VIP Seat / Credenciales) -->
+                        <div id="auspexUserCreatedBox" class="hidden rounded-xl bg-slate-950 border border-amber-500/40 p-4 space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <span id="auspexUserCreatedTitle" class="text-xs font-bold text-amber-400 flex items-center gap-2">
+                                        <i class="fa-solid fa-key"></i> Códigos de Activación / Credenciales (Se muestran UNA sola vez)
+                                    </span>
+                                    <p class="text-[11px] text-slate-400 mt-0.5">Cópialo ahora y envíalo al cliente. No se guarda en logs ni se vuelve a mostrar.</p>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <button type="button" onclick="copyAuspexCreatedResult()" class="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold text-xs transition">
+                                        <i class="fa-regular fa-copy mr-1"></i> Copiar todo
+                                    </button>
+                                    <button type="button" onclick="dismissAuspexCreatedBox()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition">
+                                        Ocultar
+                                    </button>
+                                </div>
                             </div>
+                            <div id="auspexSeatCodesGrid" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"></div>
                             <pre id="auspexUserCreatedPre" class="text-[11px] font-mono text-slate-200 bg-slate-900/90 p-3 rounded-lg border border-slate-800 overflow-x-auto whitespace-pre-wrap"></pre>
                         </div>
                     </div>
@@ -2534,7 +2571,7 @@
         let adminToken = localStorage.getItem('mivpn_admin_token') || '';
         let portalPublicConfig = { telegram_verification_enabled: false, telegram_bot_username: '', telegram_group_link: '' };
         let auspexOverviewCache = null;
-        let auspexUserCreateMode = 'USERPASS';
+        let auspexUserCreateMode = 'VIP_SEAT_CLAIM';
         let auspexSearchTimer = null;
         let resellerPlansCache = [];
 
@@ -4045,26 +4082,82 @@
         }
 
         // --------------------------------------------------------
-        // 9. AUSPEX SYNC: USUARIOS VIP & MULTI-HWID
+        // 9. AUSPEX SYNC: USUARIOS VIP_SEAT, MULTI-HWID & USERPASS
         // --------------------------------------------------------
         function toggleAuspexUserMode(mode) {
-            auspexUserCreateMode = mode === 'MULTI_HWID' ? 'MULTI_HWID' : 'USERPASS';
+            const validModes = new Set(['VIP_SEAT_CLAIM', 'VIP_SEAT_PREBOUND', 'USERPASS']);
+            auspexUserCreateMode = validModes.has(mode) ? mode : 'VIP_SEAT_CLAIM';
+
+            const btnClaim = document.getElementById('btnModeVipSeatClaim');
+            const btnPre = document.getElementById('btnModeVipSeatPrebound');
             const btnUp = document.getElementById('btnModeUserpass');
-            const btnHw = document.getElementById('btnModeMultiHwid');
-            const fieldsUp = document.getElementById('auspexModeUserpassFields');
-            const fieldsHw = document.getElementById('auspexModeMultiHwidFields');
+            const vipFields = document.getElementById('auspexModeVipSeatFields');
+            const seatCountWrap = document.getElementById('auspexSeatCountWrap');
+            const preboundWrap = document.getElementById('auspexPreboundHwidsWrap');
+            const upFields = document.getElementById('auspexModeUserpassFields');
+
+            const activeCls = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 transition';
+            const idleCls = 'px-3 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition';
+
+            if (btnClaim) btnClaim.className = auspexUserCreateMode === 'VIP_SEAT_CLAIM' ? activeCls : idleCls;
+            if (btnPre) btnPre.className = auspexUserCreateMode === 'VIP_SEAT_PREBOUND' ? activeCls : idleCls;
+            if (btnUp) btnUp.className = auspexUserCreateMode === 'USERPASS' ? activeCls : idleCls;
 
             if (auspexUserCreateMode === 'USERPASS') {
-                btnUp.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 transition';
-                btnHw.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition';
-                fieldsUp.classList.remove('hidden');
-                fieldsHw.classList.add('hidden');
+                vipFields?.classList.add('hidden');
+                upFields?.classList.remove('hidden');
             } else {
-                btnHw.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 text-slate-950 transition';
-                btnUp.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white transition';
-                fieldsHw.classList.remove('hidden');
-                fieldsUp.classList.add('hidden');
+                vipFields?.classList.remove('hidden');
+                upFields?.classList.add('hidden');
+                if (auspexUserCreateMode === 'VIP_SEAT_PREBOUND') {
+                    seatCountWrap?.classList.add('hidden');
+                    preboundWrap?.classList.remove('hidden');
+                } else {
+                    seatCountWrap?.classList.remove('hidden');
+                    preboundWrap?.classList.add('hidden');
+                }
             }
+        }
+
+        function dismissAuspexCreatedBox() {
+            document.getElementById('auspexUserCreatedBox')?.classList.add('hidden');
+        }
+
+        function showOneTimeCredentialsBox({ title, summaryLines = [], seatCodes = [] }) {
+            const box = document.getElementById('auspexUserCreatedBox');
+            const titleEl = document.getElementById('auspexUserCreatedTitle');
+            const pre = document.getElementById('auspexUserCreatedPre');
+            const grid = document.getElementById('auspexSeatCodesGrid');
+            if (!box || !pre) return;
+
+            if (titleEl && title) {
+                titleEl.innerHTML = `<i class="fa-solid fa-key"></i> ${escapeHtml(title)}`;
+            }
+            if (grid) {
+                if (Array.isArray(seatCodes) && seatCodes.length > 0) {
+                    grid.innerHTML = seatCodes.map((item, idx) => {
+                        const codeVal = String(item.activation_code || '');
+                        const seatLabel = item.seat_id || `Asiento #${idx + 1}`;
+                        return `
+                            <div class="rounded-lg bg-slate-900 border border-amber-500/30 p-2.5 flex items-center justify-between gap-2">
+                                <div class="min-w-0">
+                                    <span class="block text-[10px] text-slate-400 font-mono truncate">${escapeHtml(seatLabel)} · ${escapeHtml(item.username || '')}</span>
+                                    <span class="block text-xs font-bold font-mono text-amber-300 select-all truncate">${escapeHtml(codeVal)}</span>
+                                </div>
+                                <button type="button" data-copy-code="${escapeHtml(codeVal)}" class="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-amber-200 font-bold text-[11px] shrink-0 transition">
+                                    Copiar
+                                </button>
+                            </div>
+                        `;
+                    }).join('');
+                    grid.classList.remove('hidden');
+                } else {
+                    grid.innerHTML = '';
+                    grid.classList.add('hidden');
+                }
+            }
+            pre.textContent = summaryLines.join('\n');
+            box.classList.remove('hidden');
         }
 
         function scheduleAuspexUsersSearch() {
@@ -4116,12 +4209,33 @@
             }
 
             tbody.innerHTML = users.map(u => {
-                const userId = escapeHtml(u.id || u.user_id || u.username || u.hwid || '');
+                const userIdRaw = String(u.id || u.user_id || u.username || u.hwid || '');
+                const userId = escapeHtml(userIdRaw);
                 const identity = escapeHtml(u.username || u.hwid || '—');
-                const secondaryId = (u.username && u.hwid) ? `<span class="block text-[10px] text-slate-500 font-mono truncate max-w-[160px]" title="${escapeHtml(u.hwid)}">${escapeHtml(u.hwid)}</span>` : '';
+                const seatLine = u.seat_id
+                    ? `<span class="block text-[10px] text-amber-300/90 font-mono truncate max-w-[180px]" title="${escapeHtml(u.seat_id)}">seat: ${escapeHtml(u.seat_id)}</span>`
+                    : '';
+                const boundHwidText = u.hwid
+                    ? `HWID: ${escapeHtml(u.hwid)}`
+                    : (String(u.auth_mode || '').toUpperCase() === 'VIP_SEAT' ? 'HWID: Sin vincular' : '');
+                const secondaryId = boundHwidText
+                    ? `<span class="block text-[10px] text-slate-400 font-mono truncate max-w-[190px]" title="${escapeHtml(u.hwid || '')}">${boundHwidText}</span>`
+                    : '';
                 const alias = escapeHtml(u.alias || '—');
+                const resellerBadge = u.reseller_id
+                    ? `<span class="block text-[10px] text-slate-500 font-mono mt-0.5">${escapeHtml(u.reseller_id)}</span>`
+                    : '';
                 const tier = String(u.tier || 'FREE').toUpperCase();
-                const authMode = escapeHtml(u.auth_mode || (u.hwid && !u.username ? 'HWID' : 'USERPASS'));
+                const authModeRaw = String(u.auth_mode || (u.hwid && !u.username ? 'HWID' : 'USERPASS')).toUpperCase();
+                const authMode = escapeHtml(authModeRaw);
+                const bindingVer = Number(u.binding_version || 1);
+                const transferCount = Number(u.transfer_count ?? 0);
+                const maxTransfers = Number(u.max_transfers_per_cycle ?? 2);
+                const deviceBoundBadge = authModeRaw === 'VIP_SEAT'
+                    ? (u.device_bound
+                        ? '<span class="inline-block mt-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-bold">Vinculado</span>'
+                        : '<span class="inline-block mt-1 px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 text-[10px]">Pendiente</span>')
+                    : '';
                 const status = String(u.status || 'ACTIVE').toUpperCase();
                 const statusCls = status === 'ACTIVE'
                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
@@ -4134,12 +4248,25 @@
                 const maxConn = Number(u.max_connections ?? 1);
                 const expiresStr = escapeHtml(formatDateShort(u.expires_at));
                 const consumedGb = escapeHtml(formatBytesToGB(u.total_bytes_used ?? 0));
+                const quotaBytes = Number(u.quota_bytes || 0);
+                const quotaStr = quotaBytes > 0 ? ` / ${escapeHtml(formatBytesToGB(quotaBytes))}` : '';
                 const subIdRaw = u.subscription_id || '';
                 const subId = escapeHtml(subIdRaw || '—');
+                const isBanned = status === 'BANNED';
 
                 const renewBtn = subIdRaw
-                    ? `<button type="button" data-user-action="renew" data-sub-id="${escapeHtml(subIdRaw)}" data-label="${identity}" class="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 font-bold text-[11px] transition" title="Renovar suscripción">
-                           <i class="fa-solid fa-calendar-plus mr-1"></i>+30d
+                    ? `<button type="button" data-user-action="renew" data-sub-id="${escapeHtml(subIdRaw)}" data-label="${identity}" class="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 font-bold text-[11px] transition" title="Renovar suscripción">
+                           +30d
+                       </button>`
+                    : '';
+                const resetBtn = !isBanned && userIdRaw
+                    ? `<button type="button" data-user-action="reset-binding" data-user-id="${userId}" data-label="${identity}" class="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-amber-300 font-bold text-[11px] transition" title="Resetear Binding y emitir nuevo código">
+                           Resetear Binding
+                       </button>`
+                    : '';
+                const transferBtn = !isBanned && userIdRaw
+                    ? `<button type="button" data-user-action="transfer" data-user-id="${userId}" data-label="${identity}" data-transfers="${transferCount}/${maxTransfers}" class="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-500/30 text-cyan-300 font-bold text-[11px] transition" title="Cambiar / Transferir Dispositivo">
+                           Cambiar Dispositivo
                        </button>`
                     : '';
 
@@ -4147,25 +4274,33 @@
                     <tr class="hover:bg-slate-900/50 transition">
                         <td class="p-3.5 font-mono">
                             <span class="font-bold text-white block">${identity}</span>
+                            ${seatLine}
                             ${secondaryId}
                         </td>
-                        <td class="p-3.5 text-slate-300">${alias}</td>
+                        <td class="p-3.5 text-slate-300">
+                            <span>${alias}</span>
+                            ${resellerBadge}
+                        </td>
                         <td class="p-3.5">
                             <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${tierCls}">${escapeHtml(tier)}</span>
-                            <span class="block text-[10px] text-slate-500 font-mono mt-1">${authMode}</span>
+                            <span class="block text-[10px] text-slate-400 font-mono mt-1">${authMode} · bv${bindingVer}</span>
+                            ${deviceBoundBadge}
                         </td>
                         <td class="p-3.5">
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusCls}">${escapeHtml(status)}</span>
+                            <span class="block text-[10px] text-slate-500 font-mono mt-1">Trf: ${transferCount}/${maxTransfers}</span>
                         </td>
                         <td class="p-3.5 font-mono text-slate-300">${maxConn}</td>
                         <td class="p-3.5 font-mono text-[11px] text-slate-300">${expiresStr}</td>
-                        <td class="p-3.5 font-mono text-sky-300">${consumedGb}</td>
+                        <td class="p-3.5 font-mono text-sky-300">${consumedGb}<span class="text-slate-500">${quotaStr}</span></td>
                         <td class="p-3.5 font-mono text-[11px] text-slate-400">${subId}</td>
                         <td class="p-3.5 text-right">
-                            <div class="inline-flex items-center justify-end gap-1.5">
+                            <div class="inline-flex flex-wrap items-center justify-end gap-1.5">
                                 ${renewBtn}
-                                <button type="button" data-user-action="ban" data-user-id="${userId}" data-label="${identity}" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500 border border-rose-500/30 text-rose-300 hover:text-white font-bold text-[11px] transition" title="Banear en <15s">
-                                    <i class="fa-solid fa-ban mr-1"></i>Ban
+                                ${resetBtn}
+                                ${transferBtn}
+                                <button type="button" data-user-action="ban" data-user-id="${userId}" data-label="${identity}" class="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500 border border-rose-500/30 text-rose-300 hover:text-white font-bold text-[11px] transition" title="Banear en <15s">
+                                    Banear
                                 </button>
                             </div>
                         </td>
@@ -4203,25 +4338,38 @@
                     ...(alias ? { alias } : {})
                 };
             } else {
-                const rawHwids = document.getElementById('auspexNewHwids').value || '';
-                const hwids = rawHwids
-                    .split(/\r?\n/)
-                    .map(h => h.trim())
-                    .filter(Boolean);
-                const days = Number(document.getElementById('auspexNewDaysHwid').value) || 30;
-                const alias = document.getElementById('auspexNewAliasHwid').value.trim();
+                const days = Number(document.getElementById('auspexNewSeatDays').value) || 30;
+                const quotaGb = Number(document.getElementById('auspexNewSeatQuotaGb').value) || 0;
+                const maxTransfers = Number(document.getElementById('auspexNewSeatMaxTransfers').value);
+                const alias = document.getElementById('auspexNewSeatAlias').value.trim();
+                const resellerId = document.getElementById('auspexNewSeatReseller').value.trim();
                 const subId = document.getElementById('auspexNewSubId').value.trim();
 
-                if (hwids.length === 0) {
-                    showAdminToast('Ingresa al menos un HWID (uno por línea).', 'warning');
-                    return;
-                }
                 payload = {
-                    hwids,
+                    auth_mode: 'VIP_SEAT',
                     days,
+                    ...(quotaGb > 0 ? { quota_bytes: Math.round(quotaGb * 1024 * 1024 * 1024) } : {}),
+                    ...(Number.isInteger(maxTransfers) && maxTransfers >= 0 ? { max_transfers_per_cycle: maxTransfers } : {}),
                     ...(alias ? { alias } : {}),
+                    ...(resellerId ? { reseller_id: resellerId } : {}),
                     ...(subId ? { subscription_id: subId } : {})
                 };
+
+                if (auspexUserCreateMode === 'VIP_SEAT_PREBOUND') {
+                    const rawHwids = document.getElementById('auspexNewSeatHwids').value || '';
+                    const seatHwids = rawHwids.split(/\r?\n/).map(h => h.trim()).filter(Boolean);
+                    if (seatHwids.length === 0) {
+                        showAdminToast('Ingresa al menos un HWID para el paquete pre-vinculado.', 'warning');
+                        return;
+                    }
+                    payload.activation_mode = 'PREBOUND_HWID';
+                    payload.seats = seatHwids.length;
+                    payload.seat_hwids = seatHwids;
+                } else {
+                    const seatsCount = Number(document.getElementById('auspexNewSeatsCount').value) || 1;
+                    payload.activation_mode = 'CLAIM_ANY_HWID';
+                    payload.seats = seatsCount;
+                }
             }
 
             if (btn) btn.disabled = true;
@@ -4237,13 +4385,17 @@
                 if (!ok) throw new Error(data?.error || 'Error creando cuenta VIP');
 
                 const resultLines = [];
+                const seats = Array.isArray(data?.seats) ? data.seats : [];
                 if (auspexUserCreateMode === 'USERPASS') {
                     resultLines.push(`Modo: USERPASS`);
                     resultLines.push(`Username: ${data?.user?.username || payload.username}`);
                     resultLines.push(`Password: ${data?.password || generatedPassword || payload.password}`);
                     resultLines.push(`Conexiones Máx: ${payload.max_connections}`);
                 } else {
-                    resultLines.push(`Modo: PAQUETE MULTI-HWID (${payload.hwids.length} dispositivos)`);
+                    resultLines.push(`Modo: VIP_SEAT (${payload.activation_mode}) · ${seats.length || payload.seats} asiento(s)`);
+                    for (const s of seats) {
+                        resultLines.push(`${s.seat_id} | ${s.username} | Código: ${s.activation_code || '—'} | ${s.status}`);
+                    }
                 }
                 const subOut = data?.subscription_id || data?.user?.subscription_id || data?.subscription?.id || '';
                 if (subOut) resultLines.push(`Subscription ID: ${subOut}`);
@@ -4251,17 +4403,22 @@
                     resultLines.push(`Vencimiento: ${formatDateShort(data?.expires_at || data?.user?.expires_at)}`);
                 }
 
-                const box = document.getElementById('auspexUserCreatedBox');
-                const pre = document.getElementById('auspexUserCreatedPre');
-                if (pre && box) {
-                    pre.textContent = resultLines.join('\n');
-                    box.classList.remove('hidden');
-                }
+                showOneTimeCredentialsBox({
+                    title: seats.length > 0
+                        ? `VIP Seats Generados (${seats.length}) — Copia cada código ahora`
+                        : 'Credenciales Generadas — Copiar ahora',
+                    summaryLines: resultLines,
+                    seatCodes: seats
+                });
+
                 document.getElementById('auspexCreateUserForm').reset();
+                document.getElementById('auspexNewSeatsCount').value = 1;
+                document.getElementById('auspexNewSeatDays').value = 30;
+                document.getElementById('auspexNewSeatQuotaGb').value = 0;
+                document.getElementById('auspexNewSeatMaxTransfers').value = 2;
                 document.getElementById('auspexNewMaxConn').value = 2;
                 document.getElementById('auspexNewDaysUp').value = 30;
-                document.getElementById('auspexNewDaysHwid').value = 30;
-                showAdminToast('Cuenta VIP creada y propagada en Auspex Sync.', 'success');
+                showAdminToast('Cuenta(s) VIP creadas y propagadas en Auspex Sync.', 'success');
                 loadAuspexUsers();
             } catch (err) {
                 showAdminToast('Error creando usuario VIP: ' + err.message, 'error');
@@ -4298,6 +4455,90 @@
                 loadAuspexUsers();
             } catch (err) {
                 showAdminToast('Error al renovar: ' + err.message, 'error');
+            }
+        }
+
+        async function resetAuspexUserBinding(userId, label) {
+            if (!confirm(`¿Resetear el binding de "${label}"?\nSe invalidará la sesión actual (KICK_USER + rotación SSH) y se emitirá un nuevo código de activación único.`)) return;
+            const optionalHwid = prompt('Nuevo HWID opcional para pre-vincular (déjalo vacío para reclamar en cualquier dispositivo):', '');
+            if (optionalHwid === null) return;
+            const cleanHwid = optionalHwid.trim();
+            const payload = cleanHwid
+                ? { activation_mode: 'PREBOUND_HWID', hwid: cleanHwid }
+                : { activation_mode: 'CLAIM_ANY_HWID', clear_hwid: true };
+            try {
+                const { ok, status, data } = await auspexFetch(`/api/admin/auspex/users/${encodeURIComponent(userId)}/reset-binding`, {
+                    method: 'POST',
+                    body: JSON.stringify(payload)
+                });
+                if (status === 503) {
+                    showAdminToast(data?.error || 'Auspex Sync no disponible (503).', 'warning');
+                    return;
+                }
+                if (!ok) throw new Error(data?.error || 'Error reseteando binding');
+                const code = data?.activation_code || '';
+                showOneTimeCredentialsBox({
+                    title: `Binding Reseteado para ${label} — Código único`,
+                    summaryLines: [
+                        `Usuario: ${data?.username || label}`,
+                        `Seat ID: ${data?.seat_id || userId}`,
+                        `Estado: ${data?.status || 'PENDING_ACTIVATION'}`,
+                        `binding_version: ${data?.binding_version ?? '—'}`,
+                        `Nuevo Código: ${code || '—'}`
+                    ],
+                    seatCodes: code ? [{ seat_id: data?.seat_id || userId, username: data?.username || label, activation_code: code }] : []
+                });
+                showAdminToast(`Binding reseteado (bv${data?.binding_version ?? '?'}). Copia el nuevo código.`, 'success');
+                loadAuspexUsers();
+            } catch (err) {
+                showAdminToast('Error al resetear binding: ' + err.message, 'error');
+            }
+        }
+
+        async function transferAuspexUserDevice(userId, label, transfersInfo = '') {
+            const promptMsg = `Cambiar / Transferir dispositivo para "${label}" (${transfersInfo || 'límite por ciclo'}).\n` +
+                'Ingresa el nuevo HWID destino (o déjalo vacío para emitir código de reclamo en el nuevo dispositivo):';
+            const rawHwid = prompt(promptMsg, '');
+            if (rawHwid === null) return;
+            const cleanHwid = rawHwid.trim();
+            const payload = cleanHwid ? { new_hwid: cleanHwid } : {};
+            const sendTransfer = async (reqPayload) => auspexFetch(`/api/admin/auspex/users/${encodeURIComponent(userId)}/transfer`, {
+                method: 'POST',
+                body: JSON.stringify(reqPayload)
+            });
+            try {
+                let res = await sendTransfer(payload);
+                if (res.status === 409 && res.data?.code === 'TRANSFER_LIMIT_REACHED') {
+                    if (confirm(`${res.data?.error || 'Se alcanzó el límite de transferencias.'}\n¿Forzar transferencia como Admin (override_limit)?`)) {
+                        res = await sendTransfer({ ...payload, override_limit: true });
+                    } else {
+                        return;
+                    }
+                }
+                const { ok, status, data } = res;
+                if (status === 503) {
+                    showAdminToast(data?.error || 'Auspex Sync no disponible (503).', 'warning');
+                    return;
+                }
+                if (!ok) throw new Error(data?.error || 'Error transfiriendo dispositivo');
+                const code = data?.activation_code || '';
+                showOneTimeCredentialsBox({
+                    title: `Dispositivo Transferido para ${label}`,
+                    summaryLines: [
+                        `Usuario: ${data?.username || label}`,
+                        `Seat ID: ${data?.seat_id || userId}`,
+                        `Estado: ${data?.status || '—'}`,
+                        `HWID: ${data?.hwid || 'Pendiente de reclamo'}`,
+                        `binding_version: ${data?.binding_version ?? '—'}`,
+                        `Transferencias: ${data?.transfer_count ?? 0}/${data?.max_transfers_per_cycle ?? 2}`,
+                        ...(code ? [`Código de activación: ${code}`] : [])
+                    ],
+                    seatCodes: code ? [{ seat_id: data?.seat_id || userId, username: data?.username || label, activation_code: code }] : []
+                });
+                showAdminToast(`Transferencia completada (bv${data?.binding_version ?? '?'}).`, 'success');
+                loadAuspexUsers();
+            } catch (err) {
+                showAdminToast('Error transfiriendo dispositivo: ' + err.message, 'error');
             }
         }
 
@@ -4593,14 +4834,25 @@
                 return;
             }
 
+            const copyCodeBtn = event.target.closest('[data-copy-code]');
+            if (copyCodeBtn) {
+                copyToClipboardSafe(copyCodeBtn.getAttribute('data-copy-code') || '', 'Código de activación copiado');
+                return;
+            }
+
             const userBtn = event.target.closest('[data-user-action]');
             if (userBtn) {
                 const action = userBtn.getAttribute('data-user-action');
                 const label = userBtn.getAttribute('data-label') || '';
+                const userId = userBtn.getAttribute('data-user-id') || '';
                 if (action === 'renew') {
                     renewAuspexSubscription(userBtn.getAttribute('data-sub-id') || '', label);
+                } else if (action === 'reset-binding') {
+                    resetAuspexUserBinding(userId, label);
+                } else if (action === 'transfer') {
+                    transferAuspexUserDevice(userId, label, userBtn.getAttribute('data-transfers') || '');
                 } else if (action === 'ban') {
-                    banAuspexUser(userBtn.getAttribute('data-user-id') || '', label);
+                    banAuspexUser(userId, label);
                 }
                 return;
             }

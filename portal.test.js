@@ -1908,3 +1908,206 @@ test('Etapa 1B: Catálogo HMAC-SHA256, Proxy /api/admin/catalog/*, 409 Conflict,
     }
   });
 });
+
+test('Fase 4: VIP_SEAT (CLAIM_ANY_HWID & PREBOUND_HWID), reset-binding, transfer, redacción de activation_code y UI', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-portal-f4-'));
+  const dbPath = path.join(tmpDir, 'portal.sqlite');
+  const auditPath = path.join(tmpDir, 'audit.json');
+  const database = createDatabase(dbPath);
+  const auditLog = createAuditLog({ filePath: auditPath, maxEntries: 100 });
+
+  const capturedCalls = [];
+  const fakeAuspexClient = createAuspexClient({
+    primaryUrl: 'https://sync.test.local',
+    adminSecret: 'auspex_admin_test_secret_123456',
+    fetcher: async (url, init) => {
+      const u = new URL(url);
+      const body = init.body ? JSON.parse(init.body) : null;
+      capturedCalls.push({ method: init.method, pathname: u.pathname, body });
+
+      if (init.method === 'POST' && u.pathname === '/api/v1/admin/users' && body?.auth_mode === 'VIP_SEAT') {
+        const seats = Array.from({ length: body.seats || 1 }, (_, i) => ({
+          user_id: `vip:seat_f400${i + 1}`,
+          seat_id: `seat_f400${i + 1}`,
+          username: `v_${String(i + 1).padStart(24, '0')}`,
+          hwid: Array.isArray(body.seat_hwids) ? (body.seat_hwids[i] || null) : null,
+          status: 'PENDING_ACTIVATION',
+          activation_mode: body.activation_mode || 'CLAIM_ANY_HWID',
+          activation_code: `JFVPN-SECRET-CODE-${i + 1}`,
+          activation_code_raw: `JFVPNSECRETCODE${i + 1}`,
+          binding_version: 1
+        }));
+        return new Response(JSON.stringify({ ok: true, subscription_id: 'sub_vip_f4', expires_at: '2027-01-01T00:00:00.000Z', seats }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+
+      if (init.method === 'POST' && u.pathname.endsWith('/reset-binding')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          user_id: 'vip:seat_f4001',
+          seat_id: 'seat_f4001',
+          username: 'v_000000000000000000000001',
+          status: 'PENDING_ACTIVATION',
+          binding_version: 2,
+          activation_code: 'RESET-CODE-9999',
+          activation_code_raw: 'RESETCODE9999'
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      if (init.method === 'POST' && u.pathname.endsWith('/transfer')) {
+        if (!body?.override_limit && u.pathname.includes('limit')) {
+          return new Response(JSON.stringify({ ok: false, code: 'TRANSFER_LIMIT_REACHED', error: 'Límite alcanzado' }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        return new Response(JSON.stringify({
+          ok: true,
+          user_id: 'vip:seat_f4001',
+          seat_id: 'seat_f4001',
+          username: 'v_000000000000000000000001',
+          status: 'ACTIVE',
+          hwid: body?.new_hwid || 'NEW_HWID_1234',
+          binding_version: 3,
+          transfer_count: 1,
+          max_transfers_per_cycle: 2,
+          activation_code: 'TRF-CODE-8888'
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      return new Response(JSON.stringify({ ok: true, users: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+  });
+
+  const portalApp = createApp({
+    database,
+    adminPassword: TEST_ADMIN_PASS,
+    auspexClient: fakeAuspexClient,
+    auditLog,
+    autoStartTelegram: false
+  });
+  const serverHandle = await makeTestServer(portalApp.app);
+  const adminHeaders = {
+    'Content-Type': 'application/json',
+    'x-admin-password': TEST_ADMIN_PASS
+  };
+
+  try {
+    await t.test('1. Alta VIP_SEAT CLAIM_ANY_HWID y PREBOUND_HWID con validaciones estrictas', async () => {
+      // Rechaza PREBOUND_HWID sin seat_hwids
+      const badPre = await fetch(`${serverHandle.url}/api/admin/auspex/users`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ auth_mode: 'VIP_SEAT', activation_mode: 'PREBOUND_HWID', days: 30 })
+      });
+      assert.equal(badPre.status, 400);
+      assert.ok((await badPre.json()).fields.seat_hwids);
+
+      // CLAIM_ANY_HWID (sin HWID)
+      const okClaim = await fetch(`${serverHandle.url}/api/admin/auspex/users`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({
+          auth_mode: 'VIP_SEAT',
+          seats: 2,
+          activation_mode: 'CLAIM_ANY_HWID',
+          days: 30,
+          quota_bytes: 53687091200,
+          alias: 'VIP Familia',
+          reseller_id: 'res_01',
+          max_transfers_per_cycle: 3
+        })
+      });
+      assert.equal(okClaim.status, 201);
+      const dClaim = await okClaim.json();
+      assert.equal(dClaim.seats.length, 2);
+      assert.equal(dClaim.seats[0].activation_code, 'JFVPN-SECRET-CODE-1');
+
+      // PREBOUND_HWID con lista de HWIDs
+      const okPre = await fetch(`${serverHandle.url}/api/admin/auspex/users`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({
+          auth_mode: 'VIP_SEAT',
+          activation_mode: 'PREBOUND_HWID',
+          seat_hwids: ['HWID_PRE_0001', 'HWID_PRE_0002'],
+          days: 60
+        })
+      });
+      assert.equal(okPre.status, 201);
+      assert.equal(capturedCalls[capturedCalls.length - 1].body.seats, 2);
+      assert.deepEqual(capturedCalls[capturedCalls.length - 1].body.seat_hwids, ['HWID_PRE_0001', 'HWID_PRE_0002']);
+    });
+
+    await t.test('2. Reset-binding, transfer (y path traversal 400)', async () => {
+      const rReset = await fetch(`${serverHandle.url}/api/admin/auspex/users/vip%3Aseat_f4001/reset-binding`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ activation_mode: 'CLAIM_ANY_HWID', clear_hwid: true })
+      });
+      assert.equal(rReset.status, 200);
+      assert.equal((await rReset.json()).activation_code, 'RESET-CODE-9999');
+
+      const rTrfLimit = await fetch(`${serverHandle.url}/api/admin/auspex/users/vip%3Aseat_limit/transfer`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ new_hwid: 'NEW_HWID_1234' })
+      });
+      assert.equal(rTrfLimit.status, 409);
+
+      const rTrfForce = await fetch(`${serverHandle.url}/api/admin/auspex/users/vip%3Aseat_limit/transfer`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ new_hwid: 'NEW_HWID_1234', new_device_token: 'tok_super_secret_123456', override_limit: true })
+      });
+      assert.equal(rTrfForce.status, 200);
+      assert.equal((await rTrfForce.json()).activation_code, 'TRF-CODE-8888');
+
+      // Path traversal bloqueado en rutas Express y en auspex-client.js
+      for (const p of ['/api/admin/auspex/users/usr..evil/reset-binding', '/api/admin/auspex/users/usr..evil/transfer']) {
+        const trav = await fetch(`${serverHandle.url}${p}`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({})
+        });
+        assert.equal(trav.status, 400);
+      }
+      await assert.rejects(() => fakeAuspexClient.resetBindingUser('..'), (err) => err.status === 400 && err.code === 'FIELD_INVALID');
+      await assert.rejects(() => fakeAuspexClient.transferUser('..'), (err) => err.status === 400 && err.code === 'FIELD_INVALID');
+    });
+
+    await t.test('3. Audit log NUNCA guarda activation_code / tokens y redactSecrets los enmascara', async () => {
+      const logRes = await fetch(`${serverHandle.url}/api/admin/audit-log?limit=20`, { headers: adminHeaders });
+      assert.equal(logRes.status, 200);
+      const serialized = JSON.stringify(await logRes.json());
+      assert.equal(serialized.includes('JFVPN-SECRET-CODE-1'), false);
+      assert.equal(serialized.includes('RESET-CODE-9999'), false);
+      assert.equal(serialized.includes('TRF-CODE-8888'), false);
+      assert.equal(serialized.includes('tok_super_secret_123456'), false);
+
+      assert.equal(redactSecrets('activation_code=ABCD-1234'), 'activation_code=[REDACTED]');
+      assert.equal(redactSecrets('{"activation_code": "SECRET123", "ssh_pass": "PASS99"}').includes('SECRET123'), false);
+    });
+
+    await t.test('4. public/index.html expone UI VIP Seat, Resetear Binding, Cambiar Dispositivo y aviso canal/firma', () => {
+      const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+      assert.ok(html.includes('btnModeVipSeatClaim'));
+      assert.ok(html.includes('btnModeVipSeatPrebound'));
+      assert.ok(html.includes('auspexSeatCodesGrid'));
+      assert.ok(html.includes('data-user-action="reset-binding"'));
+      assert.ok(html.includes('data-user-action="transfer"'));
+      assert.ok(html.includes('OTA') && html.includes('Amazon Appstore') && html.includes('Play App Signing'));
+    });
+  } finally {
+    await new Promise((r) => setTimeout(r, 50));
+    portalApp.closeResources();
+    await serverHandle.close();
+    database.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

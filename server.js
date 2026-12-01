@@ -2054,14 +2054,73 @@ function createApp(options = {}) {
     }
   });
 
-  // 7. Crear cuenta VIP USERPASS o paquete Multi-HWID en Auspex
+  // 7. Crear cuenta VIP USERPASS, paquete Multi-HWID o VIP_SEAT en Auspex
   app.post('/api/admin/auspex/users', requireAdmin, async (req, res) => {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const fields = {};
 
-      const isMultiHwid = Array.isArray(body.hwids);
-      if (isMultiHwid) {
+      const requestedAuthMode = typeof body.auth_mode === 'string' ? body.auth_mode.trim().toUpperCase() : '';
+      const isVipSeat = requestedAuthMode === 'VIP_SEAT';
+      const isMultiHwid = !isVipSeat && Array.isArray(body.hwids);
+
+      let activationMode = 'CLAIM_ANY_HWID';
+      let cleanSeatHwids = [];
+      let seatsCount = 1;
+
+      if (isVipSeat) {
+        if (body.activation_mode !== undefined) {
+          const normActMode = typeof body.activation_mode === 'string' ? body.activation_mode.trim().toUpperCase() : '';
+          if (normActMode !== 'CLAIM_ANY_HWID' && normActMode !== 'PREBOUND_HWID') {
+            fields.activation_mode = 'Debe ser CLAIM_ANY_HWID o PREBOUND_HWID.';
+          } else {
+            activationMode = normActMode;
+          }
+        }
+        if (body.seat_hwids !== undefined) {
+          if (
+            !Array.isArray(body.seat_hwids) ||
+            body.seat_hwids.length === 0 ||
+            !body.seat_hwids.every((h) => typeof h === 'string' && h.trim().length >= 4 && h.trim().length <= 128 && !/[\s\r\n\0]/.test(h.trim()))
+          ) {
+            fields.seat_hwids = 'Debe ser un arreglo no vacío de HWIDs válidos (4-128 caracteres sin espacios).';
+          } else {
+            cleanSeatHwids = body.seat_hwids.map((h) => h.trim());
+          }
+        } else if (activationMode === 'PREBOUND_HWID') {
+          fields.seat_hwids = 'Requerido cuando activation_mode es PREBOUND_HWID.';
+        }
+
+        if (body.seats !== undefined) {
+          const s = Number(body.seats);
+          if (!Number.isInteger(s) || s < 1 || s > 500) {
+            fields.seats = 'Debe ser un entero entre 1 y 500.';
+          } else {
+            seatsCount = s;
+          }
+        } else if (cleanSeatHwids.length > 0) {
+          seatsCount = cleanSeatHwids.length;
+        }
+
+        if (body.max_transfers_per_cycle !== undefined) {
+          const mt = Number(body.max_transfers_per_cycle);
+          if (!Number.isInteger(mt) || mt < 0 || mt > 50) {
+            fields.max_transfers_per_cycle = 'Debe ser un entero entre 0 y 50.';
+          }
+        }
+        if (body.code_length !== undefined) {
+          const cl = Number(body.code_length);
+          if (!Number.isInteger(cl) || cl < 12 || cl > 16) {
+            fields.code_length = 'Debe ser un entero entre 12 y 16.';
+          }
+        }
+        if (body.activation_ttl_hours !== undefined) {
+          const ttl = Number(body.activation_ttl_hours);
+          if (!Number.isInteger(ttl) || ttl < 1 || ttl > 720) {
+            fields.activation_ttl_hours = 'Debe ser un entero entre 1 y 720 horas.';
+          }
+        }
+      } else if (isMultiHwid) {
         if (body.hwids.length === 0 || !body.hwids.every((h) => typeof h === 'string' && h.trim().length >= 4 && h.trim().length <= 128)) {
           fields.hwids = 'Debe ser un arreglo no vacío de HWIDs válidos (4-128 caracteres).';
         }
@@ -2092,6 +2151,12 @@ function createApp(options = {}) {
           fields.duration_days = 'Debe ser un entero entre 1 y 3650.';
         }
       }
+      if (body.quota_bytes !== undefined) {
+        const qb = Number(body.quota_bytes);
+        if (!Number.isFinite(qb) || qb < 0) {
+          fields.quota_bytes = 'Debe ser un número mayor o igual a 0.';
+        }
+      }
 
       if (Object.keys(fields).length > 0) {
         return res.status(400).json({
@@ -2111,8 +2176,8 @@ function createApp(options = {}) {
       }
       if (body.days !== undefined) cleanPayload.days = Number(body.days);
       else if (body.duration_days !== undefined) cleanPayload.days = Number(body.duration_days);
-      if (body.quota_bytes !== undefined && Number.isFinite(Number(body.quota_bytes)) && Number(body.quota_bytes) >= 0) {
-        cleanPayload.quota_bytes = Number(body.quota_bytes);
+      if (body.quota_bytes !== undefined) {
+        cleanPayload.quota_bytes = Math.floor(Number(body.quota_bytes));
       }
       if (typeof body.alias === 'string' && body.alias.trim()) {
         cleanPayload.alias = body.alias.trim().slice(0, 128);
@@ -2123,7 +2188,16 @@ function createApp(options = {}) {
       if (typeof body.subscription_id === 'string' && body.subscription_id.trim()) {
         cleanPayload.subscription_id = body.subscription_id.trim().slice(0, 128);
       }
-      if (isMultiHwid) {
+
+      if (isVipSeat) {
+        cleanPayload.auth_mode = 'VIP_SEAT';
+        cleanPayload.seats = seatsCount;
+        cleanPayload.activation_mode = activationMode;
+        if (cleanSeatHwids.length > 0) cleanPayload.seat_hwids = cleanSeatHwids;
+        if (body.max_transfers_per_cycle !== undefined) cleanPayload.max_transfers_per_cycle = Number(body.max_transfers_per_cycle);
+        if (body.code_length !== undefined) cleanPayload.code_length = Number(body.code_length);
+        if (body.activation_ttl_hours !== undefined) cleanPayload.activation_ttl_hours = Number(body.activation_ttl_hours);
+      } else if (isMultiHwid) {
         cleanPayload.hwids = body.hwids.map((h) => h.trim());
       } else {
         cleanPayload.username = body.username.trim();
@@ -2134,16 +2208,21 @@ function createApp(options = {}) {
       }
 
       const result = await auspexClient.createUser(cleanPayload);
+      // Nunca registrar activation_code, activation_code_raw ni contraseñas en auditLog
       auditLog.record({
         actor: getAuditActor(req),
         ip: getClientIp(req),
-        action: 'AUSPEX_USER_CREATED',
-        resource_id: isMultiHwid
-          ? (result.data?.subscription_id || cleanPayload.subscription_id || `multi-hwid(${cleanPayload.hwids.length})`)
-          : cleanPayload.username,
-        summary: isMultiHwid
-          ? `Creación paquete Multi-HWID (${cleanPayload.hwids.length} dispositivos, tier=${cleanPayload.tier || 'VIP'})`
-          : `Creación usuario ${cleanPayload.username} (tier=${cleanPayload.tier || 'VIP'}, días=${cleanPayload.days || 30})`,
+        action: isVipSeat ? 'AUSPEX_VIP_SEATS_CREATED' : 'AUSPEX_USER_CREATED',
+        resource_id: isVipSeat
+          ? (result.data?.subscription_id || cleanPayload.subscription_id || `vip-seat(${seatsCount})`)
+          : (isMultiHwid
+            ? (result.data?.subscription_id || cleanPayload.subscription_id || `multi-hwid(${cleanPayload.hwids.length})`)
+            : cleanPayload.username),
+        summary: isVipSeat
+          ? `Alta VIP_SEAT (${seatsCount} asientos, modo=${activationMode}, días=${cleanPayload.days || 30})`
+          : (isMultiHwid
+            ? `Creación paquete Multi-HWID (${cleanPayload.hwids.length} dispositivos, tier=${cleanPayload.tier || 'VIP'})`
+            : `Creación usuario ${cleanPayload.username} (tier=${cleanPayload.tier || 'VIP'}, días=${cleanPayload.days || 30})`),
         result: result.ok ? 'OK' : 'ERROR'
       });
       return res.status(result.status).json(result.data);
@@ -2199,6 +2278,166 @@ function createApp(options = {}) {
       return res.status(result.status).json(result.data);
     } catch (err) {
       return handleAuspexError(res, 'AUSPEX_USER_BAN', err);
+    }
+  });
+
+  // 9b. Resetear Binding de asiento VIP (genera nuevo activation_code una vez)
+  app.post('/api/admin/auspex/users/:userId/reset-binding', requireAdmin, async (req, res) => {
+    try {
+      const { userId } = req.params;
+      if (!AUSPEX_ENTITY_ID_RE.test(userId)) {
+        return res.status(400).json({ ok: false, error: 'userId inválido.', code: 'FIELD_INVALID' });
+      }
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      const fields = {};
+      const cleanPayload = {};
+
+      if (body.activation_mode !== undefined) {
+        const mode = typeof body.activation_mode === 'string' ? body.activation_mode.trim().toUpperCase() : '';
+        if (mode !== 'CLAIM_ANY_HWID' && mode !== 'PREBOUND_HWID') {
+          fields.activation_mode = 'Debe ser CLAIM_ANY_HWID o PREBOUND_HWID.';
+        } else {
+          cleanPayload.activation_mode = mode;
+        }
+      }
+      if (body.hwid !== undefined && body.hwid !== null && String(body.hwid).trim() !== '') {
+        const hwid = String(body.hwid).trim();
+        if (hwid.length < 4 || hwid.length > 128 || /[\s\r\n\0]/.test(hwid)) {
+          fields.hwid = 'HWID inválido (4-128 caracteres sin espacios).';
+        } else {
+          cleanPayload.hwid = hwid;
+        }
+      }
+      if (body.clear_hwid !== undefined) {
+        cleanPayload.clear_hwid = Boolean(body.clear_hwid);
+      }
+      if (body.code_length !== undefined) {
+        const cl = Number(body.code_length);
+        if (!Number.isInteger(cl) || cl < 12 || cl > 16) {
+          fields.code_length = 'Debe ser un entero entre 12 y 16.';
+        } else {
+          cleanPayload.code_length = cl;
+        }
+      }
+      if (body.activation_ttl_hours !== undefined) {
+        const ttl = Number(body.activation_ttl_hours);
+        if (!Number.isInteger(ttl) || ttl < 1 || ttl > 720) {
+          fields.activation_ttl_hours = 'Debe ser un entero entre 1 y 720 horas.';
+        } else {
+          cleanPayload.activation_ttl_hours = ttl;
+        }
+      }
+
+      if (Object.keys(fields).length > 0) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Parámetros inválidos para reset-binding.',
+          code: 'FIELD_INVALID',
+          fields
+        });
+      }
+
+      const result = await auspexClient.resetBindingUser(userId, cleanPayload);
+      // Nunca loguear activation_code ni activation_code_raw
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'AUSPEX_USER_BINDING_RESET',
+        resource_id: userId,
+        summary: `Reset de binding para usuario ${userId} (binding_version=${result.data?.binding_version ?? '-'})`,
+        result: result.ok ? 'OK' : 'ERROR'
+      });
+      return res.status(result.status).json(result.data);
+    } catch (err) {
+      return handleAuspexError(res, 'AUSPEX_USER_RESET_BINDING', err);
+    }
+  });
+
+  // 9c. Transferir asiento VIP a otro dispositivo
+  app.post('/api/admin/auspex/users/:userId/transfer', requireAdmin, async (req, res) => {
+    try {
+      const { userId } = req.params;
+      if (!AUSPEX_ENTITY_ID_RE.test(userId)) {
+        return res.status(400).json({ ok: false, error: 'userId inválido.', code: 'FIELD_INVALID' });
+      }
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      const fields = {};
+      const cleanPayload = {};
+
+      if (body.new_hwid !== undefined && body.new_hwid !== null && String(body.new_hwid).trim() !== '') {
+        const nh = String(body.new_hwid).trim();
+        if (nh.length < 4 || nh.length > 128 || /[\s\r\n\0]/.test(nh)) {
+          fields.new_hwid = 'HWID inválido (4-128 caracteres sin espacios).';
+        } else {
+          cleanPayload.new_hwid = nh;
+        }
+      }
+      if (body.new_device_token !== undefined && body.new_device_token !== null && String(body.new_device_token).trim() !== '') {
+        const ndt = String(body.new_device_token).trim();
+        if (ndt.length < 16 || ndt.length > 256 || /[\s\r\n\0]/.test(ndt)) {
+          fields.new_device_token = 'device_token inválido (16-256 caracteres sin espacios).';
+        } else {
+          cleanPayload.new_device_token = ndt;
+        }
+      }
+      if (body.max_transfers_per_cycle !== undefined) {
+        const mt = Number(body.max_transfers_per_cycle);
+        if (!Number.isInteger(mt) || mt < 0 || mt > 50) {
+          fields.max_transfers_per_cycle = 'Debe ser un entero entre 0 y 50.';
+        } else {
+          cleanPayload.max_transfers_per_cycle = mt;
+        }
+      }
+      if (body.override_limit !== undefined) {
+        cleanPayload.override_limit = Boolean(body.override_limit);
+      }
+      if (body.server_id !== undefined && body.server_id !== null && String(body.server_id).trim() !== '') {
+        const sid = String(body.server_id).trim();
+        if (!AUSPEX_SERVER_ID_RE.test(sid)) {
+          fields.server_id = 'server_id inválido.';
+        } else {
+          cleanPayload.server_id = sid;
+        }
+      }
+      if (body.code_length !== undefined) {
+        const cl = Number(body.code_length);
+        if (!Number.isInteger(cl) || cl < 12 || cl > 16) {
+          fields.code_length = 'Debe ser un entero entre 12 y 16.';
+        } else {
+          cleanPayload.code_length = cl;
+        }
+      }
+      if (body.activation_ttl_hours !== undefined) {
+        const ttl = Number(body.activation_ttl_hours);
+        if (!Number.isInteger(ttl) || ttl < 1 || ttl > 720) {
+          fields.activation_ttl_hours = 'Debe ser un entero entre 1 y 720 horas.';
+        } else {
+          cleanPayload.activation_ttl_hours = ttl;
+        }
+      }
+
+      if (Object.keys(fields).length > 0) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Parámetros inválidos para transferencia.',
+          code: 'FIELD_INVALID',
+          fields
+        });
+      }
+
+      const result = await auspexClient.transferUser(userId, cleanPayload);
+      // Nunca loguear activation_code, activation_code_raw ni new_device_token
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'AUSPEX_USER_TRANSFERRED',
+        resource_id: userId,
+        summary: `Transferencia de dispositivo para usuario ${userId} (binding_version=${result.data?.binding_version ?? '-'}, transfers=${result.data?.transfer_count ?? '-'}/${result.data?.max_transfers_per_cycle ?? '-'})`,
+        result: result.ok ? 'OK' : 'ERROR'
+      });
+      return res.status(result.status).json(result.data);
+    } catch (err) {
+      return handleAuspexError(res, 'AUSPEX_USER_TRANSFER', err);
     }
   });
 
