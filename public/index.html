@@ -2658,12 +2658,22 @@
         function isJwtTokenStructurallyValid(token) {
             if (!token || typeof token !== 'string') return false;
             const parts = token.split('.');
-            if (parts.length !== 3) return false;
+            if (parts.length !== 2 && parts.length !== 3) return false;
+            if (parts.some((p) => !p)) return false;
             try {
-                const payloadB64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+                const payloadPart = parts.length === 2 ? parts[0] : parts[1];
+                const payloadB64 = payloadPart.replace(/-/g, '+').replace(/_/g, '/');
                 const padded = payloadB64.padEnd(payloadB64.length + ((4 - (payloadB64.length % 4)) % 4), '=');
                 const payload = JSON.parse(atob(padded));
-                if (payload && typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now()) {
+                if (!payload || typeof payload !== 'object') return false;
+                if (parts.length === 2) {
+                    const expMs = Number(payload.exp);
+                    if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+                        return false;
+                    }
+                    return true;
+                }
+                if (typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now()) {
                     return false;
                 }
                 return true;
@@ -4259,12 +4269,12 @@
                            +30d
                        </button>`
                     : '';
-                const resetBtn = !isBanned && userIdRaw
+                const resetBtn = authModeRaw === 'VIP_SEAT' && !isBanned && userIdRaw
                     ? `<button type="button" data-user-action="reset-binding" data-user-id="${userId}" data-label="${identity}" class="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-amber-300 font-bold text-[11px] transition" title="Resetear Binding y emitir nuevo código">
                            Resetear Binding
                        </button>`
                     : '';
-                const transferBtn = !isBanned && userIdRaw
+                const transferBtn = authModeRaw === 'VIP_SEAT' && !isBanned && userIdRaw
                     ? `<button type="button" data-user-action="transfer" data-user-id="${userId}" data-label="${identity}" data-transfers="${transferCount}/${maxTransfers}" class="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-500/30 text-cyan-300 font-bold text-[11px] transition" title="Cambiar / Transferir Dispositivo">
                            Cambiar Dispositivo
                        </button>`

@@ -1269,13 +1269,15 @@ function createApp(options = {}) {
     })
   );
 
-  // CloudFront / Static Assets Caching (1 hora para HTML con stale-while-revalidate, 7 días para estáticos)
+  // CloudFront / Static Assets Caching (1 hora para HTML con stale-while-revalidate, no-cache para catalog-ui.js, 7 días para estáticos)
   app.use(
     express.static(path.resolve(__dirname, 'public'), {
       maxAge: '1d',
       setHeaders: (res, filePath) => {
         if (filePath.endsWith('.html')) {
           res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+        } else if (path.basename(filePath) === 'catalog-ui.js') {
+          res.setHeader('Cache-Control', 'no-cache');
         } else {
           res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
         }

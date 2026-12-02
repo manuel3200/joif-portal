@@ -2534,15 +2534,37 @@
           };
 
           if (store.draft) {
-            store.draft.app_update = {
-              ...(store.draft.app_update || {}),
-              latest_version_code: versionCode,
-              latest_version_name: versionName,
-              min_version_code: minCode,
-              apk_url: data.apk_url || '',
-              sha256: data.sha256 || '',
-              changelog: changelog || store.draft.app_update?.changelog || ''
-            };
+            const currentAppUpdate = store.draft.app_update || {};
+            const currentChannels = currentAppUpdate.channels && typeof currentAppUpdate.channels === 'object'
+              ? { ...currentAppUpdate.channels }
+              : {};
+
+            if (channel === 'beta') {
+              currentChannels.beta = {
+                ...(currentChannels.beta || {}),
+                latest_version_code: versionCode,
+                latest_version_name: versionName,
+                min_version_code: minCode,
+                apk_url: data.apk_url || '',
+                sha256: data.sha256 || '',
+                changelog: changelog || currentChannels.beta?.changelog || ''
+              };
+              store.draft.app_update = {
+                ...currentAppUpdate,
+                channels: currentChannels
+              };
+            } else {
+              store.draft.app_update = {
+                ...currentAppUpdate,
+                latest_version_code: versionCode,
+                latest_version_name: versionName,
+                min_version_code: minCode,
+                apk_url: data.apk_url || '',
+                sha256: data.sha256 || '',
+                changelog: changelog || currentAppUpdate.changelog || '',
+                ...(Object.keys(currentChannels).length > 0 ? { channels: currentChannels } : {})
+              };
+            }
             markDraftDirty();
           }
 
@@ -2601,6 +2623,7 @@
     const isProdActivation = enabled && !apkUrl.includes('channel=beta');
 
     const commit = () => {
+      const existingChannels = store.draft.app_update?.channels;
       store.draft.app_update = {
         enabled,
         latest_version_code: latestCode,
@@ -2608,7 +2631,8 @@
         min_version_code: minCode,
         apk_url: apkUrl,
         sha256,
-        changelog
+        changelog,
+        ...(existingChannels && typeof existingChannels === 'object' ? { channels: existingChannels } : {})
       };
       markDraftDirty();
       renderOtaTab();

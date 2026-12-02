@@ -2111,3 +2111,63 @@ test('Fase 4: VIP_SEAT (CLAIM_ANY_HWID & PREBOUND_HWID), reset-binding, transfer
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Regresión CLOUD-12 / CLOUD-21 / catalog-ui.js: failover 502/530, Cache-Control sin immutable y sintaxis JS', async (t) => {
+  await t.test('1. CLOUD-12: auspex-client hace failover al standby ante 502 y 530', async () => {
+    for (const statusCode of [502, 530]) {
+      const calledUrls = [];
+      const client = createAuspexClient({
+        primaryUrl: 'https://primary.auspex.test',
+        standbyUrl: 'https://standby.auspex.test',
+        adminSecret: 'auspex_admin_test_secret_123456',
+        fetcher: async (url) => {
+          calledUrls.push(url);
+          if (url.startsWith('https://primary.auspex.test')) {
+            return new Response('Bad Gateway', { status: statusCode });
+          }
+          return new Response(JSON.stringify({ ok: true, servers: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+      });
+
+      const res = await client.getOverview();
+      assert.equal(res.ok, true);
+      assert.equal(res.target, 'standby');
+      assert.equal(res.failover, true);
+      assert.equal(calledUrls.length, 2);
+      assert.ok(calledUrls[0].startsWith('https://primary.auspex.test'));
+      assert.ok(calledUrls[1].startsWith('https://standby.auspex.test'));
+    }
+  });
+
+  await t.test('2. CLOUD-21: /catalog-ui.js responde Cache-Control sin immutable (no-cache)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-portal-c21-'));
+    const database = createDatabase(path.join(tmpDir, 'portal.sqlite'));
+    const portalApp = createApp({
+      database,
+      adminPassword: TEST_ADMIN_PASS,
+      autoStartTelegram: false
+    });
+    const serverHandle = await makeTestServer(portalApp.app);
+    try {
+      const res = await fetch(`${serverHandle.url}/catalog-ui.js`);
+      assert.equal(res.status, 200);
+      const cc = String(res.headers.get('cache-control') || '').toLowerCase();
+      assert.equal(cc.includes('immutable'), false, `Cache-Control no debe contener immutable: ${cc}`);
+      assert.ok(cc.includes('no-cache') || cc.includes('must-revalidate'), `Cache-Control debe revalidar: ${cc}`);
+    } finally {
+      portalApp.closeResources();
+      await serverHandle.close();
+      await database.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('3. Validación sintáctica JS (node --check) de public/catalog-ui.js', () => {
+    const { execFileSync } = require('node:child_process');
+    const catalogUiPath = path.join(__dirname, 'public', 'catalog-ui.js');
+    execFileSync(process.execPath, ['--check', catalogUiPath], { stdio: 'pipe' });
+  });
+});

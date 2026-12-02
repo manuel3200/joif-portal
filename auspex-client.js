@@ -71,13 +71,16 @@ function createAuspexClient({
     }
 
     const res = await httpFetch(buildUrl(baseUrl, endpointPath, query), fetchOpts);
-    if (res.status === 503 && cancelOn503) {
+    const FAILOVER_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]);
+    if (FAILOVER_STATUSES.has(res.status) && cancelOn503) {
       await res.body?.cancel?.().catch(() => {});
-      return { status: 503, ok: false, data: {} };
+      return { status: res.status, ok: false, data: {} };
     }
     const data = await res.json().catch(() => ({}));
     return { status: res.status, ok: res.ok, data };
   };
+
+  const FAILOVER_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]);
 
   const request = async (method, endpointPath, { body, query } = {}) => {
     if (!isConfigured()) {
@@ -97,14 +100,14 @@ function createAuspexClient({
         query,
         cancelOn503: hasStandby
       });
-      if (primaryResult.status !== 503) {
+      if (!FAILOVER_STATUSES.has(primaryResult.status)) {
         return { ...primaryResult, target: 'primary', failover: false };
       }
     } catch (err) {
       primaryErr = err;
     }
 
-    // Failover automático a standbyUrl cuando primario responde 503 o falla por red/timeout
+    // Failover automático a standbyUrl cuando primario responde 502/503/504/52x/530 o falla por red/timeout
     if (hasStandby) {
       try {
         const standbyResult = await executeSingle(cleanStandby, method, endpointPath, { body, query });
