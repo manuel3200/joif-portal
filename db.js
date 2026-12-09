@@ -88,13 +88,23 @@ function createDatabase(options = {}) {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         server_id TEXT NOT NULL,
         username TEXT NOT NULL,
-        password TEXT NOT NULL,
+        password TEXT NOT NULL DEFAULT '',
         created_by_ip TEXT NOT NULL,
         expires_at DATETIME NOT NULL,
+        api_key_id INTEGER,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (server_id) REFERENCES servers(id)
       );
     `);
+
+    // Migración idempotente para bases existentes sin columna api_key_id
+    const accCols = await query('PRAGMA table_info(accounts)');
+    const hasApiKeyId = Array.isArray(accCols.rows) && accCols.rows.some((c) => c.name === 'api_key_id');
+    if (!hasApiKeyId) {
+      await query('ALTER TABLE accounts ADD COLUMN api_key_id INTEGER');
+    }
+    await query('CREATE INDEX IF NOT EXISTS idx_accounts_api_key_created ON accounts (api_key_id, created_at)');
+    await query('CREATE INDEX IF NOT EXISTS idx_accounts_server_created ON accounts (server_id, created_at)');
 
     await query(`
       CREATE TABLE IF NOT EXISTS admin_config (

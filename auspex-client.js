@@ -54,11 +54,12 @@ function createAuspexClient({
     return url.toString();
   };
 
-  const executeSingle = async (baseUrl, method, endpointPath, { body, query, cancelOn503 = false } = {}) => {
+  const executeSingle = async (baseUrl, method, endpointPath, { body, query, headers: extraHeaders, cancelOn503 = false } = {}) => {
     const httpFetch = fetcher || global.fetch;
     const headers = {
       Authorization: `Bearer ${secret}`,
-      Accept: 'application/json'
+      Accept: 'application/json',
+      ...(extraHeaders || {})
     };
     const fetchOpts = {
       method,
@@ -82,7 +83,7 @@ function createAuspexClient({
 
   const FAILOVER_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]);
 
-  const request = async (method, endpointPath, { body, query } = {}) => {
+  const request = async (method, endpointPath, { body, query, headers } = {}) => {
     if (!isConfigured()) {
       throw new AuspexError('Auspex Sync no está configurado (falta primaryUrl o adminSecret).', {
         status: 503,
@@ -98,6 +99,7 @@ function createAuspexClient({
       primaryResult = await executeSingle(cleanPrimary, method, endpointPath, {
         body,
         query,
+        headers,
         cancelOn503: hasStandby
       });
       if (!FAILOVER_STATUSES.has(primaryResult.status)) {
@@ -110,7 +112,7 @@ function createAuspexClient({
     // Failover automático a standbyUrl cuando primario responde 502/503/504/52x/530 o falla por red/timeout
     if (hasStandby) {
       try {
-        const standbyResult = await executeSingle(cleanStandby, method, endpointPath, { body, query });
+        const standbyResult = await executeSingle(cleanStandby, method, endpointPath, { body, query, headers });
         return { ...standbyResult, target: 'standby', failover: true };
       } catch (standbyErr) {
         throw new AuspexError('No se pudo conectar con Auspex Sync (primario y standby).', {
@@ -153,7 +155,9 @@ function createAuspexClient({
     createUser: (payload) => request('POST', '/api/v1/admin/users', { body: payload }),
     renewSubscription: async (subId, payload) => {
       const safeId = assertSafeId(subId, SAFE_ENTITY_ID_RE, 'subId');
-      return request('POST', `/api/v1/admin/subscriptions/${encodeURIComponent(safeId)}/renew`, { body: payload });
+      const idemKey = payload?.idempotency_key || payload?.order_id;
+      const headers = idemKey ? { 'X-Idempotency-Key': String(idemKey).trim() } : undefined;
+      return request('POST', `/api/v1/admin/subscriptions/${encodeURIComponent(safeId)}/renew`, { body: payload, headers });
     },
     banUser: async (userId, payload = {}) => {
       const safeId = assertSafeId(userId, SAFE_ENTITY_ID_RE, 'userId');

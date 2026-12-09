@@ -3,9 +3,13 @@ npm-debug.log
 .git
 .gitignore
 .env
+.env.local
+.env.*.local
+data/
 *.sqlite*
 portal.sqlite
 portal.sqlite-wal
 portal.sqlite-shm
 *.test.js
+*.zip
 deploy-arm.sh

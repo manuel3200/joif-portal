@@ -5,6 +5,16 @@
  * Conexión nativa con la API de Telegram (Zero external dependencies)
  */
 
+const crypto = require('node:crypto');
+
+function escapeTelegramHtml(value) {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 class TelegramService {
   constructor({ database }) {
     this.database = database;
@@ -174,8 +184,11 @@ class TelegramService {
   }
 
   async generateCode(userId, username = '') {
-    // Código de 6 dígitos aleatorio
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    // Limpiar códigos vencidos para evitar acumulación y colisiones de PK
+    await this.database.query(`
+      DELETE FROM verification_tokens
+      WHERE datetime(expires_at) <= datetime('now')
+    `);
 
     // Invalidar códigos no usados anteriores del mismo usuario para evitar acumulación
     await this.database.query(`
@@ -184,13 +197,24 @@ class TelegramService {
       WHERE telegram_user_id = ? AND is_used = 0
     `, [String(userId)]);
 
-    // Insertar nuevo código válido por 15 minutos
-    await this.database.query(`
-      INSERT INTO verification_tokens (code, telegram_user_id, telegram_username, expires_at, is_used)
-      VALUES (?, ?, ?, datetime('now', '+15 minutes'), 0)
-    `, [code, String(userId), username || '']);
+    // Código de 6 dígitos criptográficamente seguro con reintento ante colisión de PK
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const code = String(crypto.randomInt(100000, 1000000));
+      try {
+        await this.database.query(`
+          INSERT INTO verification_tokens (code, telegram_user_id, telegram_username, expires_at, is_used)
+          VALUES (?, ?, ?, datetime('now', '+15 minutes'), 0)
+        `, [code, String(userId), username || '']);
+        return code;
+      } catch (err) {
+        if (err && /SQLITE_CONSTRAINT/i.test(String(err.message || err.code || '')) && attempt < 7) {
+          continue;
+        }
+        throw err;
+      }
+    }
 
-    return code;
+    throw new Error('No se pudo generar un código de verificación único.');
   }
 
   async verifyAndConsumeCode(code) {
@@ -203,25 +227,28 @@ class TelegramService {
       return { valid: false, reason: 'El código de verificación debe ser de 6 dígitos numéricos.' };
     }
 
-    const res = await this.database.query(`
-      SELECT * FROM verification_tokens 
+    // Consumo atómico: solo un caller concurrente puede obtener changes === 1
+    const updateRes = await this.database.query(`
+      UPDATE verification_tokens
+      SET is_used = 1
       WHERE code = ? AND is_used = 0 AND datetime(expires_at) > datetime('now')
-      LIMIT 1
     `, [cleanCode]);
 
-    if (res.rowCount === 0) {
+    if (!updateRes || updateRes.changes !== 1) {
       return {
         valid: false,
         reason: 'Código de Telegram inválido, ya utilizado o expirado. Solicita uno nuevo enviando /start al bot.'
       };
     }
 
-    // Marcar de inmediato como usado
-    await this.database.query('UPDATE verification_tokens SET is_used = 1 WHERE code = ?', [cleanCode]);
+    const res = await this.database.query(
+      'SELECT * FROM verification_tokens WHERE code = ? LIMIT 1',
+      [cleanCode]
+    );
 
     return {
       valid: true,
-      tokenData: res.rows[0]
+      tokenData: res.rows[0] || { code: cleanCode }
     };
   }
 
@@ -247,8 +274,9 @@ class TelegramService {
   }
 
   async handleUserVerification(chatId, fromUser) {
+    if (!fromUser || fromUser.is_bot) return;
     const userId = fromUser.id;
-    const firstName = fromUser.first_name || 'Amigo';
+    const firstName = escapeTelegramHtml(fromUser.first_name || 'Amigo');
     const username = fromUser.username || '';
 
     if (!this.groupId) {
@@ -303,7 +331,7 @@ class TelegramService {
   }
 
   async handleMessage(message) {
-    if (!message || !message.chat) return;
+    if (!message || !message.chat || !message.from || message.from.is_bot) return;
     const chatType = message.chat.type;
 
     // Solo atendemos chats privados (directos con el bot)
@@ -322,7 +350,7 @@ class TelegramService {
   }
 
   async handleCallbackQuery(cq) {
-    if (!cq || !cq.from) return;
+    if (!cq || !cq.from || cq.from.is_bot) return;
     try {
       // Responder callback para quitar el estado de carga en Telegram
       await fetch(`https://api.telegram.org/bot${this.botToken}/answerCallbackQuery`, {

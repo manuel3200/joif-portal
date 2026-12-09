@@ -53,7 +53,20 @@ const AUSPEX_SETTINGS_KEYS = new Set([
 const SENSITIVE_ADMIN_CONFIG_KEYS = new Set([
   'admin_password',
   'admin_password_hash',
-  'jwt_secret'
+  'jwt_secret',
+  'admin_tokens_valid_after_ms',
+  'telegram_bot_token'
+]);
+const ALLOWED_ADMIN_SETTINGS_KEYS = new Set([
+  'reseller_api_enabled',
+  'reseller_limit_gb',
+  'default_account_duration_days',
+  'site_title',
+  'telegram_verification_enabled',
+  'telegram_bot_token',
+  'telegram_group_id',
+  'telegram_group_link',
+  'telegram_bot_username'
 ]);
 
 function safeCompare(a, b) {
@@ -73,9 +86,52 @@ function normalizeIp(ip) {
   return cleaned;
 }
 
-function isTrustedProxyIp(rawIp) {
+function parseIpv4ToInt(ip) {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let num = 0;
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    const oct = Number(p);
+    if (oct < 0 || oct > 255) return null;
+    num = (num << 8) | oct;
+  }
+  return num >>> 0;
+}
+
+function ipMatchesCidr(ip, entry) {
+  const cleanEntry = normalizeIp(entry);
+  if (!cleanEntry) return false;
+  if (!cleanEntry.includes('/')) {
+    return ip === cleanEntry;
+  }
+  const [net, prefixStr] = cleanEntry.split('/');
+  const prefix = Number(prefixStr);
+  const ipInt = parseIpv4ToInt(ip);
+  const netInt = parseIpv4ToInt(net);
+  if (ipInt === null || netInt === null || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
+    return false;
+  }
+  const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
+  return (ipInt & mask) === (netInt & mask);
+}
+
+function parseTrustedProxyList(rawList) {
+  if (!rawList) return null;
+  const items = Array.isArray(rawList)
+    ? rawList
+    : String(rawList).split(',');
+  const cleaned = items.map((s) => String(s || '').trim()).filter(Boolean);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function isTrustedProxyIp(rawIp, trustedCidrs = null) {
   const ip = normalizeIp(rawIp);
   if (!ip) return false;
+  const customList = parseTrustedProxyList(trustedCidrs);
+  if (customList) {
+    return customList.some((entry) => ipMatchesCidr(ip, entry));
+  }
   if (ip === '127.0.0.1' || ip === '::1' || ip.startsWith('127.')) return true;
   if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ip)) return true;
   if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(ip)) return true;
@@ -83,9 +139,9 @@ function isTrustedProxyIp(rawIp) {
   return false;
 }
 
-function getClientIpFromRequest(req, trustProxy = false) {
+function getClientIpFromRequest(req, trustProxy = false, trustedCidrs = null) {
   const remoteAddr = normalizeIp(req.socket?.remoteAddress || '127.0.0.1') || '127.0.0.1';
-  if (trustProxy && isTrustedProxyIp(remoteAddr)) {
+  if (trustProxy && isTrustedProxyIp(remoteAddr, trustedCidrs)) {
     const cfIp = req.headers?.['cf-connecting-ip'];
     if (typeof cfIp === 'string' && cfIp.trim()) {
       const candidate = normalizeIp(cfIp.split(',')[0]);
@@ -138,7 +194,7 @@ function signAdminToken(payload, secret) {
   return `${data}.${sig}`;
 }
 
-function verifyAdminToken(token, secret) {
+function verifyAdminToken(token, secret, tokensValidAfterMs = 0) {
   if (typeof token !== 'string' || !token) return null;
   if (typeof secret !== 'string' || Buffer.byteLength(secret, 'utf8') < 32) return null;
   const dotIndex = token.indexOf('.');
@@ -159,24 +215,74 @@ function verifyAdminToken(token, secret) {
     if (!payload || payload.role !== 'admin' || typeof payload.exp !== 'number' || payload.exp <= Date.now()) {
       return null;
     }
+    if (Number.isFinite(tokensValidAfterMs) && tokensValidAfterMs > 0) {
+      if (typeof payload.iat !== 'number' || payload.iat < tokensValidAfterMs) {
+        return null;
+      }
+    }
     return payload;
   } catch {
     return null;
   }
 }
 
+function validateEdgeApiUrl(rawUrl, { allowInsecureHttp = false } = {}) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return { valid: false, error: 'api_url es obligatoria.' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { valid: false, error: 'api_url no tiene un formato de URL válido.' };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { valid: false, error: 'api_url solo permite esquemas https:// (o http:// en loopback).' };
+  }
+  if (parsed.username || parsed.password) {
+    return { valid: false, error: 'api_url no puede contener credenciales embebidas.' };
+  }
+  const host = normalizeIp(parsed.hostname.replace(/^\[|\]$/g, '')).toLowerCase();
+  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host.startsWith('127.');
+  const isBlockedMetaOrUnspecified =
+    host === '0.0.0.0' ||
+    host === '::' ||
+    host.startsWith('169.254.') ||
+    host.startsWith('fe80:') ||
+    host.startsWith('fc') ||
+    host.startsWith('fd') ||
+    host === 'metadata.google.internal';
+
+  if (isBlockedMetaOrUnspecified) {
+    return { valid: false, error: 'api_url apunta a una dirección interna/metadata prohibida.' };
+  }
+  if (parsed.protocol === 'http:' && !isLoopback && !allowInsecureHttp) {
+    return { valid: false, error: 'api_url remota debe usar https:// (http:// solo está permitido en loopback).' };
+  }
+  return { valid: true, url: parsed.toString().replace(/\/+$/, '') };
+}
+
 /**
- * Verificador opcional de Cloudflare Access (Cf-Access-Jwt-Assertion) con caché JWKS de 1h.
- * Solo se activa si CF_ACCESS_TEAM_DOMAIN y CF_ACCESS_AUD están definidos.
+ * Verificador de Cloudflare Access (Cf-Access-Jwt-Assertion) con caché JWKS de 1h.
+ * Falla cerrado (fail-closed) ante configuración parcial (solo dominio o solo AUD)
+ * o cuando requireCfAccess=true sin ambas variables configuradas.
  */
-function createCfAccessVerifier({ teamDomain, aud, fetcher, jwksTtlMs = CF_ACCESS_JWKS_TTL_MS } = {}) {
+function createCfAccessVerifier({ teamDomain, aud, fetcher, jwksTtlMs = CF_ACCESS_JWKS_TTL_MS, requireCfAccess = false } = {}) {
   const cleanDomain = typeof teamDomain === 'string'
     ? teamDomain.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '')
     : '';
   const cleanAud = typeof aud === 'string' ? aud.trim() : '';
+
+  if (Boolean(cleanDomain) !== Boolean(cleanAud)) {
+    throw new Error('Configuración parcial de Cloudflare Access: debes definir tanto CF_ACCESS_TEAM_DOMAIN como CF_ACCESS_AUD.');
+  }
+
   const enabled = Boolean(cleanDomain && cleanAud);
 
   if (!enabled) {
+    if (requireCfAccess) {
+      throw new Error('REQUIRE_CF_ACCESS=true exige configurar CF_ACCESS_TEAM_DOMAIN y CF_ACCESS_AUD.');
+    }
     return {
       enabled: false,
       verify: async () => ({ valid: true, skipped: true })
@@ -810,17 +916,6 @@ class AntibotChallengeCache {
       return { valid: true };
     }
 
-    // 2. Modo fallback (para tests o solicitudes de firma directa)
-    if (signature) {
-      const expectedToken = crypto
-        .createHmac('sha256', secret)
-        .update(String(answer).trim())
-        .digest('hex');
-      if (safeCompare(String(signature), expectedToken)) {
-        return { valid: true };
-      }
-    }
-
     return { valid: false, reason: 'Respuesta de verificación incorrecta o desafío expirado.' };
   }
 
@@ -832,6 +927,24 @@ class AntibotChallengeCache {
 }
 
 function createApp(options = {}) {
+  const requireCfAccess =
+    options.requireCfAccess !== undefined
+      ? Boolean(options.requireCfAccess)
+      : process.env.REQUIRE_CF_ACCESS === 'true' || process.env.REQUIRE_CF_ACCESS === '1';
+
+  const cfAccessVerifier =
+    options.cfAccessVerifier ||
+    createCfAccessVerifier({
+      teamDomain: options.cfAccessTeamDomain ?? process.env.CF_ACCESS_TEAM_DOMAIN ?? '',
+      aud: options.cfAccessAud ?? process.env.CF_ACCESS_AUD ?? '',
+      fetcher: options.cfAccessFetcher,
+      requireCfAccess
+    });
+
+  if (!cfAccessVerifier.enabled && process.env.NODE_ENV === 'production' && options.autoStartTelegram !== false) {
+    console.warn('[CF-ACCESS] Advertencia: CF_ACCESS_TEAM_DOMAIN / CF_ACCESS_AUD no configurados; verificación de Cf-Access-Jwt-Assertion desactivada.');
+  }
+
   const database = options.database || createDatabase(options);
   const antibot = options.antibot || new AntibotChallengeCache();
   const telegramService = options.telegramService || new TelegramService({ database });
@@ -839,6 +952,9 @@ function createApp(options = {}) {
     options.trustProxy !== undefined
       ? Boolean(options.trustProxy)
       : process.env.TRUST_PROXY === 'true' || process.env.TRUST_PROXY === '1';
+  const trustedProxyCidrs = parseTrustedProxyList(
+    options.trustedProxyCidrs !== undefined ? options.trustedProxyCidrs : process.env.TRUSTED_PROXY_CIDRS
+  );
 
   const auspexClient =
     options.auspexClient ||
@@ -871,14 +987,6 @@ function createApp(options = {}) {
       fetcher: options.telegramAlertFetcher
     });
 
-  const cfAccessVerifier =
-    options.cfAccessVerifier ||
-    createCfAccessVerifier({
-      teamDomain: options.cfAccessTeamDomain ?? process.env.CF_ACCESS_TEAM_DOMAIN ?? '',
-      aud: options.cfAccessAud ?? process.env.CF_ACCESS_AUD ?? '',
-      fetcher: options.cfAccessFetcher
-    });
-
   if (options.autoStartTelegram !== false) {
     telegramService.init().catch((err) => console.warn('[TELEGRAM-BOT] Error al iniciar:', err.message));
   }
@@ -887,6 +995,15 @@ function createApp(options = {}) {
 
   app.disable('x-powered-by');
   app.set('trust proxy', false);
+
+  // Headers defensivos mínimos contra clickjacking y MIME sniffing
+  app.use((req, res, next) => {
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+    next();
+  });
 
   // No-Cache estricto para APIs dinámicas (se aplica antes de rutas streaming y JSON)
   app.use('/api', (req, res, next) => {
@@ -897,7 +1014,7 @@ function createApp(options = {}) {
   });
 
   // IP real del cliente blindada contra spoofing
-  const getClientIp = (req) => getClientIpFromRequest(req, trustProxy);
+  const getClientIp = (req) => getClientIpFromRequest(req, trustProxy, trustedProxyCidrs);
 
   const getAuditActor = (req) => {
     if (req.cfAccess?.email) return `cf:${req.cfAccess.email}`;
@@ -1010,6 +1127,43 @@ function createApp(options = {}) {
     return cachedJwtSecret;
   };
 
+  // Watermark de revocación de JWT admin (invalida todos los tokens emitidos antes de un cambio de contraseña)
+  let cachedTokensValidAfterMs = null;
+  const getTokensValidAfterMs = async () => {
+    if (typeof cachedTokensValidAfterMs === 'number') {
+      return cachedTokensValidAfterMs;
+    }
+    const row = await database.query("SELECT value FROM admin_config WHERE key = 'admin_tokens_valid_after_ms'");
+    const parsed = Number(row.rows[0]?.value);
+    cachedTokensValidAfterMs = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    return cachedTokensValidAfterMs;
+  };
+
+  const advanceTokensValidAfterMs = async () => {
+    const prev = await getTokensValidAfterMs();
+    const nextWatermark = Math.max(Date.now() + 1, prev + 1);
+    await database.query(
+      `INSERT INTO admin_config (key, value) VALUES ('admin_tokens_valid_after_ms', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [String(nextWatermark)]
+    );
+    cachedTokensValidAfterMs = nextWatermark;
+    // Si JWT_SECRET vive en SQLite (no externo), rotarlo además para defensa en profundidad
+    const hasExternalJwt =
+      (typeof options.jwtSecret === 'string' && Buffer.byteLength(options.jwtSecret, 'utf8') >= 32) ||
+      (typeof process.env.JWT_SECRET === 'string' && Buffer.byteLength(process.env.JWT_SECRET, 'utf8') >= 32);
+    if (!hasExternalJwt) {
+      const rotated = crypto.randomBytes(32).toString('hex');
+      await database.query(
+        `INSERT INTO admin_config (key, value) VALUES ('jwt_secret', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [rotated]
+      );
+      cachedJwtSecret = rotated;
+    }
+    return nextWatermark;
+  };
+
   // Resolución segura del hash scrypt de contraseña admin (sin fallback 'Admin12345!')
   const getAdminPasswordHash = async () => {
     const row = await database.query("SELECT value FROM admin_config WHERE key = 'admin_password_hash'");
@@ -1033,25 +1187,30 @@ function createApp(options = {}) {
     return null;
   };
 
+  const enforceCfAccess = async (req, res) => {
+    if (!cfAccessVerifier.enabled) return true;
+    const cfJwt = typeof req.headers['cf-access-jwt-assertion'] === 'string'
+      ? req.headers['cf-access-jwt-assertion']
+      : '';
+    const cfCheck = await cfAccessVerifier.verify(cfJwt);
+    if (!cfCheck.valid) {
+      res.status(401).json({
+        ok: false,
+        error: 'Token de Cloudflare Access faltante o inválido.',
+        code: 'CF_ACCESS_INVALID'
+      });
+      return false;
+    }
+    req.cfAccess = { email: cfCheck.email, sub: cfCheck.sub };
+    return true;
+  };
+
   // Middleware de Admin ESTRICTO: solo acepta JWT firmado de admin o x-admin-password (scrypt).
   // Si CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD están configurados, valida además Cf-Access-Jwt-Assertion.
   // JAMÁS acepta api_keys de Reseller (joif_live_*, bc_live_* o x-api-key).
   const requireAdmin = async (req, res, next) => {
     try {
-      if (cfAccessVerifier.enabled) {
-        const cfJwt = typeof req.headers['cf-access-jwt-assertion'] === 'string'
-          ? req.headers['cf-access-jwt-assertion']
-          : '';
-        const cfCheck = await cfAccessVerifier.verify(cfJwt);
-        if (!cfCheck.valid) {
-          return res.status(401).json({
-            ok: false,
-            error: 'Token de Cloudflare Access faltante o inválido.',
-            code: 'CF_ACCESS_INVALID'
-          });
-        }
-        req.cfAccess = { email: cfCheck.email, sub: cfCheck.sub };
-      }
+      if (!(await enforceCfAccess(req, res))) return;
 
       const authHeader = typeof req.headers['authorization'] === 'string' ? req.headers['authorization'] : '';
       const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -1062,7 +1221,8 @@ function createApp(options = {}) {
           return res.status(401).json({ error: 'Acceso no autorizado. Un token de Reseller no tiene permisos de administrador.' });
         }
         const jwtSecret = await getJwtSecret();
-        const decoded = verifyAdminToken(token, jwtSecret);
+        const validAfterMs = await getTokensValidAfterMs();
+        const decoded = verifyAdminToken(token, jwtSecret, validAfterMs);
         if (decoded && decoded.role === 'admin') {
           req.admin = decoded;
           return next();
@@ -1372,8 +1532,28 @@ function createApp(options = {}) {
     res.json(challenge);
   });
 
+  // Reservas en memoria y mutex secuencial para evitar carreras TOCTOU en creación de cuentas
+  const inFlightPublicByIp = new Map();
+  const inFlightByServer = new Map();
+  const inFlightByResellerKey = new Map();
+  let quotaMutexChain = Promise.resolve();
+
+  const withQuotaMutex = (fn) => {
+    const run = quotaMutexChain.then(fn, fn);
+    quotaMutexChain = run.then(() => {}, () => {});
+    return run;
+  };
+
+  const bumpCounter = (map, key, delta) => {
+    const next = (map.get(key) || 0) + delta;
+    if (next <= 0) map.delete(key);
+    else map.set(key, next);
+  };
+
   // 4. Creación de cuenta pública (2 días de vigencia)
   app.post('/api/public/create-account', publicSensitiveLimiter, async (req, res) => {
+    let reservedIp = null;
+    let reservedServerId = null;
     try {
       const { serverId, username, password, captchaAnswer, captchaToken, challengeId, expiresAt, signature, telegramCode } = req.body || {};
       const clientIp = getClientIp(req);
@@ -1384,7 +1564,58 @@ function createApp(options = {}) {
         return res.status(429).json({ error: 'Demasiados intentos fallidos de verificación. Tu IP está temporalmente en espera (10 min).' });
       }
 
-      // b. Validar verificación según el modo activo (Telegram o Captcha matemático)
+      // b. Validar formato de usuario y contraseña ANTES de consumir código de Telegram o captcha
+      if (!username || !/^[a-zA-Z0-9]{3,12}$/.test(username)) {
+        return res.status(400).json({ error: 'El usuario debe ser alfanumérico (3 a 12 caracteres, sin espacios).' });
+      }
+      if (!password || !/^[a-zA-Z0-9_.-]{4,20}$/.test(password)) {
+        return res.status(400).json({ error: 'La contraseña debe tener entre 4 y 20 caracteres.' });
+      }
+
+      // c. Reserva atómica de cupo (IP 2/24h + daily_limit del servidor) ANTES de consumir código o llamar al Edge
+      const reservation = await withQuotaMutex(async () => {
+        const ipCheck = await database.query(
+          `SELECT COUNT(*) as count
+           FROM accounts
+           WHERE created_by_ip = ? AND created_at > datetime('now', '-24 hours')`,
+          [clientIp]
+        );
+        const usedIp = (Number(ipCheck.rows[0]?.count) || 0) + (inFlightPublicByIp.get(clientIp) || 0);
+        if (usedIp >= 2) {
+          return { errorStatus: 429, retryAfter: '86400', error: 'Has alcanzado el límite máximo de 2 cuentas por día desde tu IP. Vuelve mañana.' };
+        }
+
+        const srvResult = await database.query('SELECT * FROM servers WHERE id = ? AND is_active = 1', [serverId]);
+        if (srvResult.rowCount === 0) {
+          return { errorStatus: 404, error: 'Servidor no encontrado o temporalmente fuera de servicio.' };
+        }
+        const srv = srvResult.rows[0];
+
+        const todayCountRes = await database.query(
+          `SELECT COUNT(*) as count
+           FROM accounts
+           WHERE server_id = ? AND date(created_at) = date('now')`,
+          [serverId]
+        );
+        const usedSrv = (Number(todayCountRes.rows[0]?.count) || 0) + (inFlightByServer.get(srv.id) || 0);
+        if (usedSrv >= srv.daily_limit) {
+          return { errorStatus: 400, error: 'Este servidor ya alcanzó su cupo máximo de cuentas diarias. Elige otro servidor disponible.' };
+        }
+
+        bumpCounter(inFlightPublicByIp, clientIp, 1);
+        bumpCounter(inFlightByServer, srv.id, 1);
+        return { ok: true, server: srv };
+      });
+
+      if (!reservation.ok) {
+        if (reservation.retryAfter) res.setHeader('Retry-After', reservation.retryAfter);
+        return res.status(reservation.errorStatus).json({ error: reservation.error });
+      }
+      reservedIp = clientIp;
+      reservedServerId = reservation.server.id;
+      const server = reservation.server;
+
+      // d. Validar verificación según el modo activo (Telegram o Captcha matemático)
       const tgEnabledRow = await database.query("SELECT value FROM admin_config WHERE key = 'telegram_verification_enabled'");
       const isTelegramEnabled = tgEnabledRow.rows[0]?.value === 'true';
 
@@ -1413,51 +1644,12 @@ function createApp(options = {}) {
         antibot.clearFailures(clientIp);
       }
 
-      // c. Validar formato de usuario y contraseña
-      if (!username || !/^[a-zA-Z0-9]{3,12}$/.test(username)) {
-        return res.status(400).json({ error: 'El usuario debe ser alfanumérico (3 a 12 caracteres, sin espacios).' });
-      }
-      if (!password || !/^[a-zA-Z0-9_.-]{4,20}$/.test(password)) {
-        return res.status(400).json({ error: 'La contraseña debe tener entre 4 y 20 caracteres.' });
-      }
-
-      // d. Anti-Abuso: Límite por IP (máximo 2 cuentas por IP cada 24 horas)
-      const ipCheck = await database.query(
-        `SELECT COUNT(*) as count
-         FROM accounts
-         WHERE created_by_ip = ? AND created_at > datetime('now', '-24 hours')`,
-        [clientIp]
-      );
-
-      if (ipCheck.rows[0]?.count >= 2) {
-        res.setHeader('Retry-After', '86400');
-        return res.status(429).json({ error: 'Has alcanzado el límite máximo de 2 cuentas por día desde tu IP. Vuelve mañana.' });
-      }
-
-      // e. Buscar servidor y verificar cupo diario
-      const srvResult = await database.query('SELECT * FROM servers WHERE id = ? AND is_active = 1', [serverId]);
-      if (srvResult.rowCount === 0) {
-        return res.status(404).json({ error: 'Servidor no encontrado o temporalmente fuera de servicio.' });
-      }
-      const server = srvResult.rows[0];
-
-      const todayCountRes = await database.query(
-        `SELECT COUNT(*) as count
-         FROM accounts
-         WHERE server_id = ? AND date(created_at) = date('now')`,
-        [serverId]
-      );
-
-      if (todayCountRes.rows[0]?.count >= server.daily_limit) {
-        return res.status(400).json({ error: 'Este servidor ya alcanzó su cupo máximo de cuentas diarias. Elige otro servidor disponible.' });
-      }
-
-      // f. Calcular vigencia exacta: 2 días (48 horas)
+      // e. Calcular vigencia exacta: 2 días (48 horas)
       const DURATION_DAYS = 2;
       const expiresDate = new Date(Date.now() + DURATION_DAYS * 24 * 60 * 60 * 1000);
       const expiresIso = expiresDate.toISOString();
 
-      // g. Ordenar creación en el nodo Edge VPS
+      // f. Ordenar creación en el nodo Edge VPS
       try {
         await createEdgeAccount({
           apiUrl: server.api_url,
@@ -1474,11 +1666,11 @@ function createApp(options = {}) {
         });
       }
 
-      // h. Guardar registro en la base de datos central
+      // g. Guardar registro en la base de datos central (sin persistir contraseña en claro)
       await database.query(
-        `INSERT INTO accounts (server_id, username, password, created_by_ip, expires_at)
-         VALUES (?, ?, ?, ?, ?)`,
-        [serverId, username, password, clientIp, expiresIso]
+        `INSERT INTO accounts (server_id, username, password, created_by_ip, expires_at, api_key_id)
+         VALUES (?, ?, '', ?, ?, NULL)`,
+        [serverId, username, clientIp, expiresIso]
       );
 
       // i. Armar payload listo para usar
@@ -1513,6 +1705,9 @@ function createApp(options = {}) {
       });
     } catch (err) {
       return sendSafeServerError(res, 'PUBLIC_CREATE_ACCOUNT', err);
+    } finally {
+      if (reservedIp) bumpCounter(inFlightPublicByIp, reservedIp, -1);
+      if (reservedServerId) bumpCounter(inFlightByServer, reservedServerId, -1);
     }
   });
 
@@ -1580,7 +1775,7 @@ function createApp(options = {}) {
       const cleanOrderId = orderId.trim();
       const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex');
 
-      // Idempotencia atómica
+      // Idempotencia atómica (permite reintento solo si el intento previo quedó en FAILED_RETRYABLE)
       const insertRes = await database.query(
         `INSERT OR IGNORE INTO webhook_events (provider, event_id, status, payload_hash)
          VALUES ('chytapay', ?, 'PROCESSING', ?)`,
@@ -1588,48 +1783,107 @@ function createApp(options = {}) {
       );
 
       if (insertRes.changes === 0) {
-        return res.status(200).json({
-          ok: true,
-          ignored: true,
-          reason: 'ORDER_ALREADY_PROCESSED'
-        });
+        const existingRes = await database.query(
+          "SELECT status FROM webhook_events WHERE provider = 'chytapay' AND event_id = ? LIMIT 1",
+          [cleanOrderId]
+        );
+        const existingStatus = existingRes.rows[0]?.status;
+        if (existingStatus !== 'FAILED_RETRYABLE') {
+          return res.status(200).json({
+            ok: true,
+            ignored: true,
+            reason: 'ORDER_ALREADY_PROCESSED'
+          });
+        }
+        const reclaimRes = await database.query(
+          `UPDATE webhook_events
+           SET status = 'PROCESSING', payload_hash = ?
+           WHERE provider = 'chytapay' AND event_id = ? AND status = 'FAILED_RETRYABLE'`,
+          [payloadHash, cleanOrderId]
+        );
+        if (reclaimRes.changes !== 1) {
+          return res.status(200).json({
+            ok: true,
+            ignored: true,
+            reason: 'ORDER_ALREADY_PROCESSED'
+          });
+        }
       }
 
       const subId = payload.subscription_id || payload.sub_id || '';
       const rawDays = payload.days !== undefined ? Number(payload.days) : 30;
       const days = Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 3650 ? rawDays : 30;
 
-      if (subId && AUSPEX_ENTITY_ID_RE.test(String(subId)) && auspexClient.isConfigured()) {
-        try {
-          const auspexRes = await auspexClient.renewSubscription(String(subId), { days });
-          if (auspexRes.ok) {
-            await database.query(
-              "UPDATE webhook_events SET status = 'PROCESSED' WHERE provider = 'chytapay' AND event_id = ?",
-              [cleanOrderId]
-            );
-            return res.status(200).json({
-              ok: true,
-              processed: true,
-              order_id: cleanOrderId,
-              auspex: auspexRes.data
-            });
-          }
-        } catch (auspexErr) {
-          console.error('[CHYTAPAY_WEBHOOK] Fallo reenviando a Auspex, marcando para conciliación:', auspexErr.message);
-        }
+      if (!subId || !AUSPEX_ENTITY_ID_RE.test(String(subId))) {
+        await database.query(
+          "UPDATE webhook_events SET status = 'INVALID_SUBSCRIPTION' WHERE provider = 'chytapay' AND event_id = ?",
+          [cleanOrderId]
+        );
+        return res.status(400).json({
+          ok: false,
+          error: 'El payload debe incluir un subscription_id válido.',
+          code: 'FIELD_INVALID',
+          fields: { subscription_id: 'Requerido' }
+        });
       }
 
-      await database.query(
-        "UPDATE webhook_events SET status = 'PENDING_RECONCILIATION' WHERE provider = 'chytapay' AND event_id = ?",
-        [cleanOrderId]
-      );
+      if (!auspexClient.isConfigured()) {
+        await database.query(
+          "UPDATE webhook_events SET status = 'FAILED_RETRYABLE' WHERE provider = 'chytapay' AND event_id = ?",
+          [cleanOrderId]
+        );
+        return res.status(503).json({
+          ok: false,
+          error: 'Auspex Sync no está configurado para procesar renovaciones.',
+          code: 'AUSPEX_NOT_CONFIGURED',
+          order_id: cleanOrderId
+        });
+      }
 
-      return res.status(200).json({
-        ok: true,
-        processed: false,
-        status: 'PENDING_RECONCILIATION',
-        order_id: cleanOrderId
-      });
+      try {
+        const auspexRes = await auspexClient.renewSubscription(String(subId), {
+          days,
+          order_id: cleanOrderId,
+          idempotency_key: cleanOrderId
+        });
+        if (auspexRes.ok) {
+          await database.query(
+            "UPDATE webhook_events SET status = 'PROCESSED' WHERE provider = 'chytapay' AND event_id = ?",
+            [cleanOrderId]
+          );
+          return res.status(200).json({
+            ok: true,
+            processed: true,
+            order_id: cleanOrderId,
+            auspex: auspexRes.data
+          });
+        }
+        const retryable = auspexRes.status >= 500 || auspexRes.status === 429;
+        await database.query(
+          "UPDATE webhook_events SET status = ? WHERE provider = 'chytapay' AND event_id = ?",
+          [retryable ? 'FAILED_RETRYABLE' : 'REJECTED_UPSTREAM', cleanOrderId]
+        );
+        return res.status(retryable ? 503 : 422).json({
+          ok: false,
+          processed: false,
+          order_id: cleanOrderId,
+          code: retryable ? 'UPSTREAM_AUSPEX_UNAVAILABLE' : 'UPSTREAM_AUSPEX_REJECTED',
+          error: 'No se pudo aplicar la renovación en Auspex Sync.'
+        });
+      } catch (auspexErr) {
+        console.error('[CHYTAPAY_WEBHOOK] Fallo reenviando a Auspex (retryable):', auspexErr.message);
+        await database.query(
+          "UPDATE webhook_events SET status = 'FAILED_RETRYABLE' WHERE provider = 'chytapay' AND event_id = ?",
+          [cleanOrderId]
+        );
+        return res.status(503).json({
+          ok: false,
+          processed: false,
+          order_id: cleanOrderId,
+          code: 'UPSTREAM_AUSPEX_UNAVAILABLE',
+          error: 'Auspex Sync no disponible temporalmente; reintenta el webhook.'
+        });
+      }
     } catch (err) {
       return sendSafeServerError(res, 'CHYTAPAY_WEBHOOK', err);
     }
@@ -1643,8 +1897,10 @@ function createApp(options = {}) {
   app.use('/api/admin', adminApiLimiter);
 
   // Login de Admin con Rate Limiting anti-fuerza bruta (compartido con x-admin-password)
+  // Si CF_ACCESS_* está habilitado, también exige Cf-Access-Jwt-Assertion válido antes de verificar contraseña.
   app.post('/api/admin/login', adminLoginLimiter, async (req, res) => {
     try {
+      if (!(await enforceCfAccess(req, res))) return;
       const clientIp = getClientIp(req);
       const lockSec = getAdminAuthLockSeconds(clientIp);
       if (lockSec > 0) {
@@ -1665,7 +1921,8 @@ function createApp(options = {}) {
       if (verifyAdminPassword(password, storedHash)) {
         clearAdminAuthFailures(clientIp);
         const jwtSecret = await getJwtSecret();
-        const now = Date.now();
+        const validAfterMs = await getTokensValidAfterMs();
+        const now = Math.max(Date.now(), validAfterMs);
         const expiresAt = now + ADMIN_SESSION_TTL_MS;
         const token = signAdminToken({ role: 'admin', iat: now, exp: expiresAt }, jwtSecret);
         return res.json({
@@ -1687,7 +1944,8 @@ function createApp(options = {}) {
   app.post('/api/admin/refresh', requireAdmin, async (req, res) => {
     try {
       const jwtSecret = await getJwtSecret();
-      const now = Date.now();
+      const validAfterMs = await getTokensValidAfterMs();
+      const now = Math.max(Date.now(), validAfterMs);
       const expiresAt = now + ADMIN_SESSION_TTL_MS;
       const token = signAdminToken({ role: 'admin', iat: now, exp: expiresAt }, jwtSecret);
       return res.json({
@@ -1701,11 +1959,15 @@ function createApp(options = {}) {
     }
   });
 
-  // Listar todos los servidores (Admin)
+  // Listar todos los servidores (Admin — sin exponer api_secret)
   app.get('/api/admin/servers', requireAdmin, async (req, res) => {
     try {
       const result = await database.query(`
-        SELECT s.*, COUNT(a.id) as total_accounts,
+        SELECT s.id, s.name, s.country_code, s.country_name, s.flag,
+               s.domain, s.ip, s.ssh_port, s.proxy_port, s.ssl_port, s.udpgw_port,
+               s.api_url, (CASE WHEN s.api_secret <> '' THEN 1 ELSE 0 END) as has_api_secret,
+               s.payload_template, s.daily_limit, s.is_active, s.created_at,
+               COUNT(a.id) as total_accounts,
                COUNT(CASE WHEN date(a.created_at) = date('now') THEN 1 END) as today_accounts
         FROM servers s
         LEFT JOIN accounts a ON s.id = a.server_id
@@ -1730,6 +1992,13 @@ function createApp(options = {}) {
       return res.status(400).json({ error: 'Faltan campos obligatorios (id, name, domain, ip, api_url).' });
     }
 
+    const urlCheck = validateEdgeApiUrl(api_url, {
+      allowInsecureHttp: process.env.ALLOW_INSECURE_EDGE_HTTP === 'true'
+    });
+    if (!urlCheck.valid) {
+      return res.status(400).json({ error: urlCheck.error });
+    }
+
     try {
       await database.query(
         `INSERT INTO servers (
@@ -1749,7 +2018,7 @@ function createApp(options = {}) {
           Number(proxy_port) || 80,
           Number(ssl_port) || 443,
           Number(udpgw_port) || 7300,
-          api_url.trim(),
+          urlCheck.url,
           api_secret || '',
           payload_template || '',
           Number(daily_limit) || 50,
@@ -1772,6 +2041,17 @@ function createApp(options = {}) {
       payload_template, daily_limit, is_active
     } = req.body || {};
 
+    let sanitizedApiUrl = api_url;
+    if (api_url !== undefined && api_url !== null && api_url !== '') {
+      const urlCheck = validateEdgeApiUrl(api_url, {
+        allowInsecureHttp: process.env.ALLOW_INSECURE_EDGE_HTTP === 'true'
+      });
+      if (!urlCheck.valid) {
+        return res.status(400).json({ error: urlCheck.error });
+      }
+      sanitizedApiUrl = urlCheck.url;
+    }
+
     try {
       await database.query(
         `UPDATE servers SET
@@ -1793,7 +2073,7 @@ function createApp(options = {}) {
         WHERE id = ?`,
         [
           name, country_code, country_name, flag, domain, ip,
-          ssh_port, proxy_port, ssl_port, udpgw_port, api_url, api_secret,
+          ssh_port, proxy_port, ssl_port, udpgw_port, sanitizedApiUrl, api_secret,
           payload_template, daily_limit, is_active,
           srvId
         ]
@@ -2917,11 +3197,17 @@ function createApp(options = {}) {
     try {
       const configRes = await database.query('SELECT key, value FROM admin_config');
       const configs = {};
+      let telegramBotTokenConfigured = false;
       configRes.rows.forEach((r) => {
+        if (r.key === 'telegram_bot_token') {
+          telegramBotTokenConfigured = Boolean(String(r.value || '').trim());
+          return;
+        }
         if (!SENSITIVE_ADMIN_CONFIG_KEYS.has(r.key)) {
           configs[r.key] = r.value;
         }
       });
+      configs.telegram_bot_token_configured = telegramBotTokenConfigured;
 
       const srvCount = await database.query('SELECT COUNT(*) as count FROM servers');
       const accCount = await database.query('SELECT COUNT(*) as count FROM accounts');
@@ -2952,7 +3238,8 @@ function createApp(options = {}) {
       }
 
       for (const [key, value] of Object.entries(settings)) {
-        if (SENSITIVE_ADMIN_CONFIG_KEYS.has(key)) continue;
+        if (!ALLOWED_ADMIN_SETTINGS_KEYS.has(key)) continue;
+        if (key === 'telegram_bot_token' && !String(value || '').trim()) continue;
         await database.query(
           `INSERT INTO admin_config (key, value) VALUES (?, ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
@@ -2983,8 +3270,9 @@ function createApp(options = {}) {
         [hashed]
       );
       await database.query("DELETE FROM admin_config WHERE key = 'admin_password'");
+      await advanceTokensValidAfterMs();
 
-      res.json({ success: true, message: 'Contraseña de administrador actualizada.' });
+      res.json({ success: true, message: 'Contraseña de administrador actualizada. Todas las sesiones anteriores fueron invalidadas.' });
     } catch (err) {
       return sendSafeServerError(res, 'ADMIN_CHANGE_PASSWORD', err);
     }
@@ -3086,6 +3374,8 @@ function createApp(options = {}) {
 
   // 1. Crear cuenta SSH en un VPS asignado (POST /api/v1/reseller/ssh/create)
   app.post('/api/v1/reseller/ssh/create', requireResellerAuth, async (req, res) => {
+    let reservedKeyId = null;
+    let reservedServerId = null;
     try {
       const { username, password, connection_limit, expiration_days, vps_id, gb_limity } = req.body || {};
 
@@ -3101,20 +3391,76 @@ function createApp(options = {}) {
         return res.status(400).json({ error: 'La contraseña debe tener entre 4 y 64 caracteres válidos (sin saltos ni dos puntos).' });
       }
 
-      let server = null;
-      if (vps_id !== undefined && vps_id !== null && vps_id !== '') {
-        const srvRes = await database.query('SELECT * FROM servers WHERE (id = ? OR rowid = ?) AND is_active = 1', [String(vps_id), String(vps_id)]);
-        server = srvRes.rows[0];
-      }
-      if (!server) {
-        const fallback = await database.query('SELECT * FROM servers WHERE is_active = 1 ORDER BY created_at ASC LIMIT 1');
-        server = fallback.rows[0];
-      }
-      if (!server) {
-        return res.status(503).json({ error: 'No hay servidores VPS disponibles o activos en el clúster.' });
+      let durationDays = 30;
+      if (expiration_days !== undefined && expiration_days !== null && expiration_days !== '') {
+        const parsedDays = Number(expiration_days);
+        if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 365) {
+          return res.status(400).json({ error: 'expiration_days debe ser un entero entre 1 y 365.' });
+        }
+        durationDays = parsedDays;
       }
 
-      const durationDays = Number(expiration_days) > 0 ? Number(expiration_days) : 30;
+      let connLimit = 1;
+      if (connection_limit !== undefined && connection_limit !== null && connection_limit !== '') {
+        const parsedConn = Number(connection_limit);
+        if (!Number.isInteger(parsedConn) || parsedConn < 1 || parsedConn > 10) {
+          return res.status(400).json({ error: 'connection_limit debe ser un entero entre 1 y 10.' });
+        }
+        connLimit = parsedConn;
+      }
+
+      const keyId = req.resellerKey.id;
+      const keyDailyLimit = Math.max(1, Number(req.resellerKey.daily_limit) || 500);
+
+      // Reserva atómica de cupo diario por API Key y por servidor
+      const reservation = await withQuotaMutex(async () => {
+        let srv = null;
+        if (vps_id !== undefined && vps_id !== null && vps_id !== '') {
+          const srvRes = await database.query('SELECT * FROM servers WHERE (id = ? OR rowid = ?) AND is_active = 1', [String(vps_id), String(vps_id)]);
+          srv = srvRes.rows[0];
+        }
+        if (!srv) {
+          const fallback = await database.query('SELECT * FROM servers WHERE is_active = 1 ORDER BY created_at ASC LIMIT 1');
+          srv = fallback.rows[0];
+        }
+        if (!srv) {
+          return { errorStatus: 503, error: 'No hay servidores VPS disponibles o activos en el clúster.' };
+        }
+
+        const keyTodayRes = await database.query(
+          `SELECT COUNT(*) as count
+           FROM accounts
+           WHERE api_key_id = ? AND date(created_at) = date('now')`,
+          [keyId]
+        );
+        const usedByKey = (Number(keyTodayRes.rows[0]?.count) || 0) + (inFlightByResellerKey.get(keyId) || 0);
+        if (usedByKey >= keyDailyLimit) {
+          return { errorStatus: 429, error: 'Límite diario de creación de tu API Key alcanzado.' };
+        }
+
+        const srvTodayRes = await database.query(
+          `SELECT COUNT(*) as count
+           FROM accounts
+           WHERE server_id = ? AND date(created_at) = date('now')`,
+          [srv.id]
+        );
+        const usedBySrv = (Number(srvTodayRes.rows[0]?.count) || 0) + (inFlightByServer.get(srv.id) || 0);
+        if (usedBySrv >= srv.daily_limit) {
+          return { errorStatus: 429, error: 'Este servidor alcanzó su cupo máximo diario de cuentas.' };
+        }
+
+        bumpCounter(inFlightByResellerKey, keyId, 1);
+        bumpCounter(inFlightByServer, srv.id, 1);
+        return { ok: true, server: srv };
+      });
+
+      if (!reservation.ok) {
+        return res.status(reservation.errorStatus).json({ error: reservation.error });
+      }
+      reservedKeyId = keyId;
+      reservedServerId = reservation.server.id;
+      const server = reservation.server;
+
       const expiresDate = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000);
       const expiresIso = expiresDate.toISOString();
 
@@ -3125,7 +3471,7 @@ function createApp(options = {}) {
           username,
           password,
           expirationDate: expiresIso,
-          maxConnections: Number(connection_limit) || 1
+          maxConnections: connLimit
         });
       } catch (edgeErr) {
         console.error(`[RESELLER API] Error creando cuenta en VPS ${server.name}:`, edgeErr.message);
@@ -3133,16 +3479,16 @@ function createApp(options = {}) {
       }
 
       await database.query(
-        `INSERT INTO accounts (server_id, username, password, created_by_ip, expires_at)
-         VALUES (?, ?, ?, ?, ?)`,
-        [server.id, username, password, 'API_JOIF_RESELLER', expiresIso]
+        `INSERT INTO accounts (server_id, username, password, created_by_ip, expires_at, api_key_id)
+         VALUES (?, ?, '', ?, ?, ?)`,
+        [server.id, username, `RESELLER_KEY_${keyId}`, expiresIso, keyId]
       );
 
       await database.query(
         `UPDATE api_keys
          SET total_created = total_created + 1, last_used_at = CURRENT_TIMESTAMP
          WHERE id = ?`,
-        [req.resellerKey.id]
+        [keyId]
       );
 
       let payload = server.payload_template;
@@ -3156,7 +3502,7 @@ function createApp(options = {}) {
         data: {
           username,
           password,
-          connection_limit: Number(connection_limit) || 1,
+          connection_limit: connLimit,
           gb_limit: Number(gb_limity) || 0,
           expiration_days: durationDays,
           expires_at: expiresIso,
@@ -3178,20 +3524,24 @@ function createApp(options = {}) {
       });
     } catch (err) {
       return sendSafeServerError(res, 'RESELLER_SSH_CREATE', err);
+    } finally {
+      if (reservedKeyId !== null) bumpCounter(inFlightByResellerKey, reservedKeyId, -1);
+      if (reservedServerId !== null) bumpCounter(inFlightByServer, reservedServerId, -1);
     }
   });
 
-  // 2. Info de cuenta específica (GET /api/v1/reseller/ssh/info/:username)
+  // 2. Info de cuenta específica (GET /api/v1/reseller/ssh/info/:username) — estrictamente aislada por api_key_id
   app.get('/api/v1/reseller/ssh/info/:username', requireResellerAuth, async (req, res) => {
     try {
       const { username } = req.params;
       const accRes = await database.query(
-        `SELECT a.*, s.name as server_name, s.domain, s.ip, s.ssh_port, s.proxy_port, s.udpgw_port, s.api_url, s.api_secret
+        `SELECT a.id, a.server_id, a.username, a.expires_at, a.created_at,
+                s.name as server_name, s.domain, s.ip, s.ssh_port, s.proxy_port, s.udpgw_port
          FROM accounts a
          JOIN servers s ON a.server_id = s.id
-         WHERE a.username = ?
+         WHERE a.username = ? AND a.api_key_id = ?
          ORDER BY a.created_at DESC LIMIT 1`,
-        [username]
+        [username, req.resellerKey.id]
       );
 
       if (accRes.rowCount === 0) {
@@ -3225,18 +3575,20 @@ function createApp(options = {}) {
     }
   });
 
-  // 3. Listar cuentas creadas (GET /api/v1/reseller/ssh/list)
+  // 3. Listar cuentas creadas por este reseller (GET /api/v1/reseller/ssh/list)
   app.get('/api/v1/reseller/ssh/list', requireResellerAuth, async (req, res) => {
     try {
-      const result = await database.query(`
-        SELECT a.id, a.server_id, s.name as server_name, s.domain, s.ip,
-               a.username, a.expires_at, a.created_at,
-               CASE WHEN datetime(a.expires_at) > datetime('now') THEN 1 ELSE 0 END as is_active
-        FROM accounts a
-        JOIN servers s ON a.server_id = s.id
-        ORDER BY a.created_at DESC
-        LIMIT 200
-      `);
+      const result = await database.query(
+        `SELECT a.id, a.server_id, s.name as server_name, s.domain, s.ip,
+                a.username, a.expires_at, a.created_at,
+                CASE WHEN datetime(a.expires_at) > datetime('now') THEN 1 ELSE 0 END as is_active
+         FROM accounts a
+         JOIN servers s ON a.server_id = s.id
+         WHERE a.api_key_id = ?
+         ORDER BY a.created_at DESC
+         LIMIT 200`,
+        [req.resellerKey.id]
+      );
 
       return res.json({
         success: true,
@@ -3248,7 +3600,7 @@ function createApp(options = {}) {
     }
   });
 
-  // 4. Eliminar cuenta permanentemente (DELETE /api/v1/reseller/ssh/delete/:username)
+  // 4. Eliminar cuenta permanentemente (DELETE /api/v1/reseller/ssh/delete/:username) — estrictamente aislada por api_key_id
   app.delete('/api/v1/reseller/ssh/delete/:username', requireResellerAuth, async (req, res) => {
     try {
       const { username } = req.params;
@@ -3256,9 +3608,9 @@ function createApp(options = {}) {
         `SELECT a.id, a.username, a.server_id, s.api_url, s.api_secret
          FROM accounts a
          JOIN servers s ON a.server_id = s.id
-         WHERE a.username = ?
+         WHERE a.username = ? AND a.api_key_id = ?
          LIMIT 1`,
-        [username]
+        [username, req.resellerKey.id]
       );
 
       if (accRes.rowCount === 0) {
@@ -3277,7 +3629,7 @@ function createApp(options = {}) {
         console.warn('[RESELLER API] Aviso eliminando en VPS:', e.message);
       }
 
-      await database.query('DELETE FROM accounts WHERE id = ?', [acc.id]);
+      await database.query('DELETE FROM accounts WHERE id = ? AND api_key_id = ?', [acc.id, req.resellerKey.id]);
 
       return res.json({
         success: true,
@@ -3316,8 +3668,9 @@ function createApp(options = {}) {
 
 if (require.main === module) {
   const { app, closeResources } = createApp();
-  const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🌐 [PORTAL-HUB] Servidor Central activo en http://0.0.0.0:${PORT}`);
+  const bindHost = process.env.BIND_HOST ? String(process.env.BIND_HOST).trim() : '0.0.0.0';
+  const server = app.listen(PORT, bindHost, () => {
+    console.log(`🌐 [PORTAL-HUB] Servidor Central activo en http://${bindHost}:${PORT}`);
   });
 
   const shutdown = () => {

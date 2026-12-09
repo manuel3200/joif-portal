@@ -288,7 +288,7 @@ test('Central Portal - Public API, Security Hardening & Reseller Flow', async (t
         ip: '161.153.217.69',
         ssh_port: 22,
         proxy_port: 80,
-        api_url: 'http://161.153.217.69:3000',
+        api_url: 'https://chile.juanconnect.online',
         daily_limit: 30
       })
     });
@@ -1913,7 +1913,7 @@ test('Fase 4: VIP_SEAT (CLAIM_ANY_HWID & PREBOUND_HWID), reset-binding, transfer
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-portal-f4-'));
   const dbPath = path.join(tmpDir, 'portal.sqlite');
   const auditPath = path.join(tmpDir, 'audit.json');
-  const database = createDatabase(dbPath);
+  const database = createDatabase({ dbPath });
   const auditLog = createAuditLog({ filePath: auditPath, maxEntries: 100 });
 
   const capturedCalls = [];
@@ -2107,7 +2107,7 @@ test('Fase 4: VIP_SEAT (CLAIM_ANY_HWID & PREBOUND_HWID), reset-binding, transfer
     await new Promise((r) => setTimeout(r, 50));
     portalApp.closeResources();
     await serverHandle.close();
-    database.close();
+    await database.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
@@ -2144,7 +2144,7 @@ test('Regresión CLOUD-12 / CLOUD-21 / catalog-ui.js: failover 502/530, Cache-Co
 
   await t.test('2. CLOUD-21: /catalog-ui.js responde Cache-Control sin immutable (no-cache)', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-portal-c21-'));
-    const database = createDatabase(path.join(tmpDir, 'portal.sqlite'));
+    const database = createDatabase({ dbPath: path.join(tmpDir, 'portal.sqlite') });
     const portalApp = createApp({
       database,
       adminPassword: TEST_ADMIN_PASS,
@@ -2169,5 +2169,375 @@ test('Regresión CLOUD-12 / CLOUD-21 / catalog-ui.js: failover 502/530, Cache-Co
     const { execFileSync } = require('node:child_process');
     const catalogUiPath = path.join(__dirname, 'public', 'catalog-ui.js');
     execFileSync(process.execPath, ['--check', catalogUiPath], { stdio: 'pipe' });
+  });
+});
+
+test('Auditoría run-1 (P0-P3): CF Access fail-closed, Reseller IDOR/límites, TOCTOU/Telegram, JWT revocación, ChytaPay y SSRF', async (t) => {
+  await t.test('1. P0: CF Access falla cerrado ante configuración parcial y exige assertion en POST /api/admin/login', async () => {
+    assert.throws(
+      () => createApp({ cfAccessTeamDomain: 'joif.cloudflareaccess.com', cfAccessAud: '', autoStartTelegram: false }),
+      /Configuración parcial de Cloudflare Access/i
+    );
+    assert.throws(
+      () => createApp({ requireCfAccess: true, cfAccessTeamDomain: '', cfAccessAud: '', autoStartTelegram: false }),
+      /REQUIRE_CF_ACCESS=true/i
+    );
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-p0-cf-'));
+    const database = createDatabase({ dbPath: path.join(tmpDir, 'portal.sqlite'), adminPassword: TEST_ADMIN_PASS });
+    const appBundle = createApp({
+      database,
+      adminPassword: TEST_ADMIN_PASS,
+      autoStartTelegram: false,
+      cfAccessVerifier: {
+        enabled: true,
+        verify: async (tok) => (tok === 'valid-cf-jwt' ? { valid: true, email: 'owner@joif.net', sub: 'u1' } : { valid: false, reason: 'BAD' })
+      }
+    });
+    const srv = await makeTestServer(appBundle.app);
+    try {
+      const noHeader = await fetch(`${srv.url}/api/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: TEST_ADMIN_PASS })
+      });
+      assert.equal(noHeader.status, 401);
+      assert.equal((await noHeader.json()).code, 'CF_ACCESS_INVALID');
+
+      const withHeader = await fetch(`${srv.url}/api/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'cf-access-jwt-assertion': 'valid-cf-jwt' },
+        body: JSON.stringify({ password: TEST_ADMIN_PASS })
+      });
+      assert.equal(withHeader.status, 200);
+      assert.ok((await withHeader.json()).token);
+    } finally {
+      appBundle.closeResources();
+      await srv.close();
+      await database.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('2. P0: TRUSTED_PROXY_CIDRS acota qué proxies pueden inyectar CF-Connecting-IP', () => {
+    const reqFromDocker = {
+      socket: { remoteAddress: '172.17.0.1' },
+      headers: { 'cf-connecting-ip': '198.51.100.77' }
+    };
+    assert.equal(getClientIpFromRequest(reqFromDocker, true, ['127.0.0.1', '::1']), '172.17.0.1');
+    assert.equal(getClientIpFromRequest(reqFromDocker, true, ['172.16.0.0/12']), '198.51.100.77');
+  });
+
+  await t.test('3. P1: Reseller IDOR aislado por api_key_id y cumplimiento estricto de daily_limit y cotas', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-p1-reseller-'));
+    const database = createDatabase({ dbPath: path.join(tmpDir, 'portal.sqlite'), adminPassword: TEST_ADMIN_PASS });
+    await database.ready;
+
+    // Mock Edge local para aceptar altas y bajas SSH
+    const edgeDeleted = [];
+    const mockEdge = http.createServer((req, res) => {
+      if (req.method === 'DELETE') edgeDeleted.push(req.url);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise((r) => mockEdge.listen(0, '127.0.0.1', r));
+    const edgePort = mockEdge.address().port;
+
+    await database.query(
+      `INSERT INTO servers (id, name, country_code, country_name, flag, domain, ip, api_url, api_secret, daily_limit, is_active)
+       VALUES ('srv-r1', 'Node R1', 'US', 'USA', '🇺🇸', 'us1.joif.net', '1.2.3.4', ?, 'sec', 5, 1)`,
+      [`http://127.0.0.1:${edgePort}`]
+    );
+    await database.query(
+      `INSERT INTO accounts (server_id, username, password, created_by_ip, expires_at, api_key_id)
+       VALUES ('srv-r1', 'pubuser1', '', '203.0.113.10', datetime('now', '+2 days'), NULL)`
+    );
+
+    const keyA = 'joif_live_' + 'a'.repeat(48);
+    const keyB = 'joif_live_' + 'b'.repeat(48);
+    await database.query("INSERT INTO api_keys (key_token, name, daily_limit) VALUES (?, 'Reseller A', 1)", [keyA]);
+    await database.query("INSERT INTO api_keys (key_token, name, daily_limit) VALUES (?, 'Reseller B', 5)", [keyB]);
+
+    const appBundle = createApp({ database, adminPassword: TEST_ADMIN_PASS, autoStartTelegram: false });
+    const srv = await makeTestServer(appBundle.app);
+
+    try {
+      // Rechaza expiration_days > 365 y connection_limit > 10
+      const badDays = await fetch(`${srv.url}/api/v1/reseller/ssh/create`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keyA}` },
+        body: JSON.stringify({ username: 'resuser1', password: 'pass1234', expiration_days: 9999 })
+      });
+      assert.equal(badDays.status, 400);
+
+      // Reseller A crea 1 cuenta (su límite diario es 1)
+      const createA1 = await fetch(`${srv.url}/api/v1/reseller/ssh/create`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keyA}` },
+        body: JSON.stringify({ username: 'resuser1', password: 'pass1234', expiration_days: 30, connection_limit: 2, vps_id: 'srv-r1' })
+      });
+      assert.equal(createA1.status, 201);
+
+      // Reseller A intenta una 2da cuenta el mismo día -> bloqueado 429 por api_keys.daily_limit
+      const createA2 = await fetch(`${srv.url}/api/v1/reseller/ssh/create`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keyA}` },
+        body: JSON.stringify({ username: 'resuser2', password: 'pass1234', expiration_days: 30, vps_id: 'srv-r1' })
+      });
+      assert.equal(createA2.status, 429);
+
+      // Reseller B NO ve la cuenta de Reseller A ni la pública en /list, /info ni puede /delete
+      const listB = await fetch(`${srv.url}/api/v1/reseller/ssh/list`, {
+        headers: { Authorization: `Bearer ${keyB}` }
+      });
+      assert.equal(listB.status, 200);
+      assert.equal((await listB.json()).accounts.length, 0);
+
+      const infoAFromB = await fetch(`${srv.url}/api/v1/reseller/ssh/info/resuser1`, {
+        headers: { Authorization: `Bearer ${keyB}` }
+      });
+      assert.equal(infoAFromB.status, 404);
+
+      const delAFromB = await fetch(`${srv.url}/api/v1/reseller/ssh/delete/resuser1`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${keyB}` }
+      });
+      assert.equal(delAFromB.status, 404);
+
+      const delPubFromB = await fetch(`${srv.url}/api/v1/reseller/ssh/delete/pubuser1`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${keyB}` }
+      });
+      assert.equal(delPubFromB.status, 404);
+      assert.equal(edgeDeleted.length, 0);
+
+      // Reseller A sí puede borrar su propia cuenta
+      const delOwn = await fetch(`${srv.url}/api/v1/reseller/ssh/delete/resuser1`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${keyA}` }
+      });
+      assert.equal(delOwn.status, 200);
+      assert.equal(edgeDeleted.length, 1);
+    } finally {
+      appBundle.closeResources();
+      await srv.close();
+      await new Promise((r) => mockEdge.close(r));
+      await database.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('4. P1: TOCTOU concurrente bloqueado en /api/public/create-account y código Telegram atómico', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-p1-toctou-'));
+    const database = createDatabase({ dbPath: path.join(tmpDir, 'portal.sqlite'), adminPassword: TEST_ADMIN_PASS });
+    await database.ready;
+
+    // Mock Edge con retardo de 80ms para forzar interleaving concurrente
+    const mockEdge = http.createServer((req, res) => {
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      }, 80);
+    });
+    await new Promise((r) => mockEdge.listen(0, '127.0.0.1', r));
+    const edgePort = mockEdge.address().port;
+
+    await database.query(
+      `INSERT INTO servers (id, name, country_code, country_name, flag, domain, ip, api_url, api_secret, daily_limit, is_active)
+       VALUES ('srv-pub', 'Node Pub', 'US', 'USA', '🇺🇸', 'pub.joif.net', '1.2.3.5', ?, 'sec', 10, 1)`,
+      [`http://127.0.0.1:${edgePort}`]
+    );
+    await database.query("UPDATE admin_config SET value = 'true' WHERE key = 'telegram_verification_enabled'");
+
+    const appBundle = createApp({ database, adminPassword: TEST_ADMIN_PASS, autoStartTelegram: false });
+    const srv = await makeTestServer(appBundle.app);
+
+    try {
+      // Un error de formato NO debe consumir el código de Telegram
+      const code1 = await appBundle.telegramService.generateCode('tg-user-1', 'tester');
+      const badPassRes = await fetch(`${srv.url}/api/public/create-account`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serverId: 'srv-pub', username: 'usrvalid1', password: '12', telegramCode: code1 })
+      });
+      assert.equal(badPassRes.status, 400);
+
+      // 3 solicitudes concurrentes con el mismo código Telegram: SOLO 1 debe tener éxito (201)
+      const raceSameCode = await Promise.all([1, 2, 3].map((idx) =>
+        fetch(`${srv.url}/api/public/create-account`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serverId: 'srv-pub', username: `usrrace${idx}`, password: 'pass1234', telegramCode: code1 })
+        })
+      ));
+      const createdWithOneCode = raceSameCode.filter((r) => r.status === 201).length;
+      assert.equal(createdWithOneCode, 1, 'Un código Telegram de uso único solo puede consumirse 1 vez en concurrencia');
+
+      // Ahora con 3 códigos distintos en paralelo desde la misma IP (ya hay 1 creada): solo 1 más puede crearse (máx 2/24h por IP)
+      const c2 = await appBundle.telegramService.generateCode('tg-user-2', 'u2');
+      const c3 = await appBundle.telegramService.generateCode('tg-user-3', 'u3');
+      const c4 = await appBundle.telegramService.generateCode('tg-user-4', 'u4');
+      const raceIpCap = await Promise.all([c2, c3, c4].map((code, i) =>
+        fetch(`${srv.url}/api/public/create-account`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serverId: 'srv-pub', username: `usrcap${i}`, password: 'pass1234', telegramCode: code })
+        })
+      ));
+      const createdInSecondWave = raceIpCap.filter((r) => r.status === 201).length;
+      assert.equal(createdInSecondWave, 1, 'La reserva atómica de cuota IP debe permitir máximo 2 cuentas totales por IP');
+    } finally {
+      appBundle.closeResources();
+      await srv.close();
+      await new Promise((r) => mockEdge.close(r));
+      await database.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('5. P2: Cambio de contraseña revoca JWT previo (incluso con JWT_SECRET externo) y bloquea /refresh', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-p2-jwt-'));
+    const database = createDatabase({ dbPath: path.join(tmpDir, 'portal.sqlite'), adminPassword: TEST_ADMIN_PASS });
+    const fixedExternalSecret = 'external_env_jwt_secret_minimum_32_bytes_length_123456';
+    const appBundle = createApp({
+      database,
+      adminPassword: TEST_ADMIN_PASS,
+      jwtSecret: fixedExternalSecret,
+      autoStartTelegram: false
+    });
+    const srv = await makeTestServer(appBundle.app);
+
+    try {
+      const login1 = await fetch(`${srv.url}/api/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: TEST_ADMIN_PASS })
+      });
+      const jwt1 = (await login1.json()).token;
+
+      const rotRes = await fetch(`${srv.url}/api/admin/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwt1}` },
+        body: JSON.stringify({ new_password: 'NewRotatedAdmin#2026!' })
+      });
+      assert.equal(rotRes.status, 200);
+
+      // JWT previo debe fallar tanto en rutas admin como en /refresh
+      const staleSettings = await fetch(`${srv.url}/api/admin/settings`, {
+        headers: { Authorization: `Bearer ${jwt1}` }
+      });
+      assert.equal(staleSettings.status, 401);
+
+      const staleRefresh = await fetch(`${srv.url}/api/admin/refresh`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${jwt1}` }
+      });
+      assert.equal(staleRefresh.status, 401);
+
+      // Nuevo login con la nueva contraseña sí funciona
+      const login2 = await fetch(`${srv.url}/api/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'NewRotatedAdmin#2026!' })
+      });
+      assert.equal(login2.status, 200);
+      const jwt2 = (await login2.json()).token;
+      const okSettings = await fetch(`${srv.url}/api/admin/settings`, {
+        headers: { Authorization: `Bearer ${jwt2}` }
+      });
+      assert.equal(okSettings.status, 200);
+    } finally {
+      appBundle.closeResources();
+      await srv.close();
+      await database.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('6. P2/P3: ChytaPay propaga X-Idempotency-Key y devuelve 503 retryable si Auspex falla; SSRF y settings allowlist', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-p2-chytapay-'));
+    const database = createDatabase({ dbPath: path.join(tmpDir, 'portal.sqlite'), adminPassword: TEST_ADMIN_PASS });
+    let auspexAttempts = 0;
+    let capturedIdemHeader = null;
+    const mockAuspex = createAuspexClient({
+      primaryUrl: 'https://sync.test.local',
+      standbyUrl: '',
+      adminSecret: 'auspex_secret_12345678901234567890',
+      fetcher: async (url, init) => {
+        auspexAttempts += 1;
+        capturedIdemHeader = init.headers['X-Idempotency-Key'];
+        if (auspexAttempts === 1) {
+          return new Response(JSON.stringify({ error: 'down' }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ ok: true, renewed_count: 1 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+    });
+
+    const appBundle = createApp({
+      database,
+      adminPassword: TEST_ADMIN_PASS,
+      auspexClient: mockAuspex,
+      chytapayWebhookSecret: TEST_WEBHOOK_SECRET,
+      autoStartTelegram: false
+    });
+    const srv = await makeTestServer(appBundle.app);
+
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const rawBody = JSON.stringify({ order_id: 'ord-retry-001', subscription_id: 'sub_123', days: 30 });
+      const sig = signChytapay(TEST_WEBHOOK_SECRET, String(nowSec), rawBody);
+
+      // 1er intento: Auspex responde 503 -> Portal responde 503 (NO 200 varado)
+      const res1 = await fetch(`${srv.url}/api/webhooks/chytapay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Chytapay-Timestamp': String(nowSec), 'X-Chytapay-Signature': sig },
+        body: rawBody
+      });
+      assert.equal(res1.status, 503);
+      assert.equal(capturedIdemHeader, 'ord-retry-001');
+
+      // 2do intento (reintento de ChytaPay con mismo order_id): Auspex responde 200 -> Portal procesa OK
+      const res2 = await fetch(`${srv.url}/api/webhooks/chytapay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Chytapay-Timestamp': String(nowSec), 'X-Chytapay-Signature': sig },
+        body: rawBody
+      });
+      assert.equal(res2.status, 200);
+      assert.equal((await res2.json()).processed, true);
+
+      // SSRF / HTTP remoto bloqueado en POST /api/admin/servers + headers defensivos + settings allowlist
+      const adminHeaders = { 'Content-Type': 'application/json', 'x-admin-password': TEST_ADMIN_PASS };
+      const badMeta = await fetch(`${srv.url}/api/admin/servers`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ id: 'imds', name: 'IMDS', domain: 'x.joif.net', ip: '169.254.169.254', api_url: 'http://169.254.169.254/opc/v2/instance/' })
+      });
+      assert.equal(badMeta.status, 400);
+      assert.equal(badMeta.headers.get('x-frame-options'), 'DENY');
+
+      const badHttp = await fetch(`${srv.url}/api/admin/servers`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ id: 'plain', name: 'Plain', domain: 'x.joif.net', ip: '1.2.3.4', api_url: 'http://1.2.3.4:3000' })
+      });
+      assert.equal(badHttp.status, 400);
+
+      // GET /api/admin/settings redacta telegram_bot_token y POST /api/admin/settings rechaza claves desconocidas
+      await fetch(`${srv.url}/api/admin/settings`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ settings: { telegram_bot_token: '999:SECRET_TG', arbitrary_injected_key: 'bad' } })
+      });
+      const getSettings = await fetch(`${srv.url}/api/admin/settings`, { headers: adminHeaders });
+      const sBody = await getSettings.json();
+      assert.equal(sBody.configs.telegram_bot_token, undefined);
+      assert.equal(sBody.configs.telegram_bot_token_configured, true);
+      assert.equal(sBody.configs.arbitrary_injected_key, undefined);
+    } finally {
+      appBundle.closeResources();
+      await srv.close();
+      await database.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

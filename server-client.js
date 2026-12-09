@@ -13,6 +13,7 @@ async function checkEdgeHealth(apiUrl, apiSecret = '', timeoutMs = 3000) {
     const res = await fetch(`${cleanUrl}/check`, {
       method: 'GET',
       headers,
+      redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs)
     });
 
@@ -46,6 +47,7 @@ async function createEdgeAccount({ apiUrl, apiSecret = '', username, password, e
     method: 'POST',
     headers,
     body,
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs)
   });
 
@@ -66,6 +68,7 @@ async function deleteEdgeAccount({ apiUrl, apiSecret = '', username, timeoutMs =
   const res = await fetch(`${cleanUrl}/api/users/${encodeURIComponent(username)}`, {
     method: 'DELETE',
     headers,
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs)
   });
 

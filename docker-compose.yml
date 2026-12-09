@@ -11,13 +11,22 @@ services:
     container_name: joif-ssh-portal
     image: ghcr.io/manuel3200/joif-portal:latest
     restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
     ports:
-      - "${PORTAL_HOST_PORT:-3001}:3000"
+      - "127.0.0.1:${PORTAL_HOST_PORT:-3001}:3000"
     environment:
       - NODE_ENV=production
       - PORT=3000
       - DATA_PATH=/app/data/portal.sqlite
       - TRUST_PROXY=${TRUST_PROXY:-true}
+      - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-127.0.0.1,::1,172.16.0.0/12}
+      - REQUIRE_CF_ACCESS=${REQUIRE_CF_ACCESS:-false}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD}
       - JWT_SECRET=${JWT_SECRET:-}
       - CAPTCHA_SECRET=${CAPTCHA_SECRET:-}

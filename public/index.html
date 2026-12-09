@@ -2854,7 +2854,11 @@
                 document.getElementById('formCaptchaAnswer').required = false;
 
                 const botUser = portalPublicConfig.telegram_bot_username || 'Bot';
-                const botUrl = portalPublicConfig.telegram_bot_username ? `https://t.me/${portalPublicConfig.telegram_bot_username}?start=vpn` : (portalPublicConfig.telegram_group_link || '#');
+                const rawGroupLink = String(portalPublicConfig.telegram_group_link || '').trim();
+                const safeGroupLink = /^https:\/\/[^\s]+$/i.test(rawGroupLink) ? rawGroupLink : '#';
+                const botUrl = portalPublicConfig.telegram_bot_username
+                    ? `https://t.me/${encodeURIComponent(portalPublicConfig.telegram_bot_username)}?start=vpn`
+                    : safeGroupLink;
                 const botBtn = document.getElementById('telegramBotBtn');
                 const botNameSpan = document.getElementById('telegramBotNameSpan');
                 if (botBtn) botBtn.href = botUrl;
