@@ -54,10 +54,10 @@ function createAuspexClient({
     return url.toString();
   };
 
-  const executeSingle = async (baseUrl, method, endpointPath, { body, query, headers: extraHeaders, cancelOn503 = false } = {}) => {
+  const executeSingle = async (baseUrl, method, endpointPath, { body, query, headers: extraHeaders, cancelOn503 = false, authBearer } = {}) => {
     const httpFetch = fetcher || global.fetch;
     const headers = {
-      Authorization: `Bearer ${secret}`,
+      Authorization: `Bearer ${authBearer || secret}`,
       Accept: 'application/json',
       ...(extraHeaders || {})
     };
@@ -83,8 +83,8 @@ function createAuspexClient({
 
   const FAILOVER_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]);
 
-  const request = async (method, endpointPath, { body, query, headers } = {}) => {
-    if (!isConfigured()) {
+  const requestWithAuth = async (method, endpointPath, { body, query, headers, authBearer, requireSecret = true } = {}) => {
+    if (!cleanPrimary || (requireSecret && !secret)) {
       throw new AuspexError('Auspex Sync no está configurado (falta primaryUrl o adminSecret).', {
         status: 503,
         code: 'AUSPEX_NOT_CONFIGURED'
@@ -100,6 +100,7 @@ function createAuspexClient({
         body,
         query,
         headers,
+        authBearer,
         cancelOn503: hasStandby
       });
       if (!FAILOVER_STATUSES.has(primaryResult.status)) {
@@ -112,7 +113,7 @@ function createAuspexClient({
     // Failover automático a standbyUrl cuando primario responde 502/503/504/52x/530 o falla por red/timeout
     if (hasStandby) {
       try {
-        const standbyResult = await executeSingle(cleanStandby, method, endpointPath, { body, query, headers });
+        const standbyResult = await executeSingle(cleanStandby, method, endpointPath, { body, query, headers, authBearer });
         return { ...standbyResult, target: 'standby', failover: true };
       } catch (standbyErr) {
         throw new AuspexError('No se pudo conectar con Auspex Sync (primario y standby).', {
@@ -134,6 +135,24 @@ function createAuspexClient({
     });
   };
 
+  const request = (method, endpointPath, opts = {}) => requestWithAuth(method, endpointPath, opts);
+
+  const resellerV2Request = (resellerApiKey, method, endpointPath, opts = {}) => {
+    const bearer = typeof resellerApiKey === 'string' ? resellerApiKey.trim() : '';
+    if (!bearer) {
+      throw new AuspexError('Falta credencial de revendedor para Auspex Sync.', {
+        status: 503,
+        code: 'RESELLER_KEY_MISSING'
+      });
+    }
+    return requestWithAuth(method, endpointPath, { ...opts, authBearer: bearer, requireSecret: false });
+  };
+
+  const userRequest = (method, userId, suffix = '', options = {}) => {
+    const safeId = assertSafeId(userId, SAFE_ENTITY_ID_RE, 'userId');
+    return request(method, `/api/v1/admin/users/${encodeURIComponent(safeId)}${suffix}`, options);
+  };
+
   return {
     isConfigured,
     request,
@@ -153,26 +172,51 @@ function createAuspexClient({
     },
     listUsers: (query = {}) => request('GET', '/api/v1/admin/users', { query }),
     createUser: (payload) => request('POST', '/api/v1/admin/users', { body: payload }),
+    batchUsers: (payload) => request('POST', '/api/v1/admin/users/batch', { body: payload }),
+    getUser: async (userId) => userRequest('GET', userId),
+    getUserLive: async (userId) => userRequest('GET', userId, '/live'),
+    getUserTimeline: async (userId) => userRequest('GET', userId, '/timeline'),
+    patchUser: async (userId, payload = {}) => userRequest('PATCH', userId, '', { body: payload }),
     renewSubscription: async (subId, payload) => {
       const safeId = assertSafeId(subId, SAFE_ENTITY_ID_RE, 'subId');
       const idemKey = payload?.idempotency_key || payload?.order_id;
       const headers = idemKey ? { 'X-Idempotency-Key': String(idemKey).trim() } : undefined;
       return request('POST', `/api/v1/admin/subscriptions/${encodeURIComponent(safeId)}/renew`, { body: payload, headers });
     },
-    banUser: async (userId, payload = {}) => {
-      const safeId = assertSafeId(userId, SAFE_ENTITY_ID_RE, 'userId');
-      return request('POST', `/api/v1/admin/users/${encodeURIComponent(safeId)}/ban`, { body: payload });
+    banUser: async (userId, payload = {}) => userRequest('POST', userId, '/ban', { body: payload }),
+    unbanUser: async (userId, payload = {}) => userRequest('POST', userId, '/unban', { body: payload }),
+    suspendUser: async (userId, payload = {}) => userRequest('POST', userId, '/suspend', { body: payload }),
+    unsuspendUser: async (userId, payload = {}) => userRequest('POST', userId, '/unsuspend', { body: payload }),
+    deleteUser: async (userId, { mode = 'soft', confirm_username } = {}) => {
+      const body = confirm_username !== undefined ? { confirm_username } : undefined;
+      return userRequest('DELETE', userId, '', { query: { mode }, body });
     },
-    resetBindingUser: async (userId, payload = {}) => {
-      const safeId = assertSafeId(userId, SAFE_ENTITY_ID_RE, 'userId');
-      return request('POST', `/api/v1/admin/users/${encodeURIComponent(safeId)}/reset-binding`, { body: payload });
-    },
-    transferUser: async (userId, payload = {}) => {
-      const safeId = assertSafeId(userId, SAFE_ENTITY_ID_RE, 'userId');
-      return request('POST', `/api/v1/admin/users/${encodeURIComponent(safeId)}/transfer`, { body: payload });
-    },
+    restoreUser: async (userId, payload = {}) => userRequest('POST', userId, '/restore', { body: payload }),
+    resetUserUsage: async (userId, payload = {}) => userRequest('POST', userId, '/reset-usage', { body: payload }),
+    kickUser: async (userId, payload = {}) => userRequest('POST', userId, '/kick', { body: payload }),
+    changeUserPassword: async (userId, payload = {}) => userRequest('POST', userId, '/change-password', { body: payload }),
+    reissueUserCode: async (userId, payload = {}) => userRequest('POST', userId, '/reissue-code', { body: payload }),
+    convertUserTier: async (userId, payload = {}) => userRequest('POST', userId, '/convert-tier', { body: payload }),
+    resetBindingUser: async (userId, payload = {}) => userRequest('POST', userId, '/reset-binding', { body: payload }),
+    transferUser: async (userId, payload = {}) => userRequest('POST', userId, '/transfer', { body: payload }),
     updateSettings: (payload) => request('PATCH', '/api/v1/admin/settings', { body: payload }),
-    backupNow: (payload = {}) => request('POST', '/api/v1/admin/backup-now', { body: payload })
+    backupNow: (payload = {}) => request('POST', '/api/v1/admin/backup-now', { body: payload }),
+    createReseller: (payload) => request('POST', '/api/v1/admin/resellers', { body: payload }),
+    getReseller: async (resellerId) => {
+      const safeId = assertSafeId(resellerId, SAFE_ENTITY_ID_RE, 'resellerId');
+      return request('GET', `/api/v1/admin/resellers/${encodeURIComponent(safeId)}`);
+    },
+    topupReseller: async (resellerId, payload = {}) => {
+      const safeId = assertSafeId(resellerId, SAFE_ENTITY_ID_RE, 'resellerId');
+      const idemKey = payload?.idempotency_key;
+      const headers = idemKey ? { 'X-Idempotency-Key': String(idemKey).trim() } : undefined;
+      return request('POST', `/api/v1/admin/resellers/${encodeURIComponent(safeId)}/topup`, { body: payload, headers });
+    },
+    issueResellerApiKey: async (resellerId, payload = {}) => {
+      const safeId = assertSafeId(resellerId, SAFE_ENTITY_ID_RE, 'resellerId');
+      return request('POST', `/api/v1/admin/resellers/${encodeURIComponent(safeId)}/api-keys`, { body: payload });
+    },
+    resellerV2Request
   };
 }
 

@@ -13,6 +13,7 @@ const { createDatabase } = require('./db');
 const { createAuspexClient } = require('./auspex-client');
 const { createCatalogClient, signPortalRequest, sha256Hex, MAX_APK_BYTES } = require('./catalog-client');
 const { createAuditLog, redactSecrets } = require('./audit-log');
+const { resolveAndValidateEdgeUrl, checkEdgeHealth } = require('./server-client');
 
 const TEST_ADMIN_PASS = 'SuperSecureAdmin#2026!';
 const TEST_WEBHOOK_SECRET = 'chytapay_whsec_0123456789abcdef0123456789abcdef';
@@ -33,6 +34,29 @@ function makeTestServer(app) {
 
 function signChytapay(secret, timestamp, rawBody) {
   return crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex');
+}
+
+async function loginAdminWithCookies(baseUrl, password = TEST_ADMIN_PASS, extraHeaders = {}) {
+  const res = await fetch(`${baseUrl}/api/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...extraHeaders },
+    body: JSON.stringify({ password })
+  });
+  const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+  const jar = {};
+  for (const sc of setCookies) {
+    const nv = sc.split(';')[0];
+    const eq = nv.indexOf('=');
+    if (eq > 0) jar[nv.slice(0, eq).trim()] = decodeURIComponent(nv.slice(eq + 1).trim());
+  }
+  const cookieHeader = Object.entries(jar).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('; ');
+  const data = await res.json().catch(() => ({}));
+  const adminHeaders = {
+    'Content-Type': 'application/json',
+    ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+    ...(jar.joif_csrf ? { 'X-CSRF-Token': jar.joif_csrf } : {})
+  };
+  return { res, data, jar, setCookies, cookieHeader, adminHeaders };
 }
 
 test('Central Portal - Public API, Security Hardening & Reseller Flow', async (t) => {
@@ -252,32 +276,30 @@ test('Central Portal - Public API, Security Hardening & Reseller Flow', async (t
     assert.ok(Buffer.byteLength(jwtRow.rows[0].value, 'utf8') >= 32, 'JWT_SECRET debe medir >= 32 bytes');
     assert.equal(jwtRow.rows[0].value.length, 64, 'JWT_SECRET autogenerado debe tener 64 hex chars');
 
-    // 3. Login correcto con contraseña configurada
-    const loginRes = await fetch(`${serverHandle.url}/api/admin/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.51' },
-      body: JSON.stringify({ password: TEST_ADMIN_PASS })
-    });
+    // 3. Login correcto con contraseña configurada -> emite cookies HttpOnly + CSRF (no expone JWT en JSON)
+    const loginSession = await loginAdminWithCookies(serverHandle.url, TEST_ADMIN_PASS, { 'CF-Connecting-IP': '198.51.100.51' });
+    const loginRes = loginSession.res;
     assert.equal(loginRes.status, 200);
-    const loginData = await loginRes.json();
-    assert.ok(loginData.token);
+    const loginData = loginSession.data;
+    assert.equal(loginData.token, undefined, 'JWT no debe exponerse en body JSON');
+    assert.ok(loginSession.jar.joif_admin_session, 'Cookie HttpOnly de sesión admin debe emitirse');
+    assert.ok(loginSession.jar.joif_csrf, 'Cookie CSRF debe emitirse');
+    const sessionCookieLine = loginSession.setCookies.find((c) => c.startsWith('joif_admin_session='));
+    assert.ok(/HttpOnly/i.test(sessionCookieLine) && /SameSite=Strict/i.test(sessionCookieLine));
 
-    // 4. GET /api/admin/settings no debe filtrar admin_password_hash ni jwt_secret
+    // 4. GET /api/admin/settings con cookie válida no filtra admin_password_hash ni jwt_secret
     const settingsRes = await fetch(`${serverHandle.url}/api/admin/settings`, {
-      headers: { Authorization: `Bearer ${loginData.token}` }
+      headers: loginSession.adminHeaders
     });
     assert.equal(settingsRes.status, 200);
     const settingsData = await settingsRes.json();
     assert.equal(settingsData.configs.admin_password_hash, undefined);
     assert.equal(settingsData.configs.jwt_secret, undefined);
 
-    // 5. Agregar servidor con JWT válido
+    // 5. Agregar servidor con cookie HttpOnly + X-CSRF-Token válidos
     const addRes = await fetch(`${serverHandle.url}/api/admin/servers`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${loginData.token}`
-      },
+      headers: loginSession.adminHeaders,
       body: JSON.stringify({
         id: 'cl-01',
         name: 'Chile Santiago 01',
@@ -301,7 +323,7 @@ test('Central Portal - Public API, Security Hardening & Reseller Flow', async (t
     });
     assert.equal(fakeRes.status, 401);
 
-    const tamperedToken = `${loginData.token.split('.')[0]}.firmainvalida123`;
+    const tamperedToken = `${loginSession.jar.joif_admin_session.split('.')[0]}.firmainvalida123`;
     const tamperedRes = await fetch(`${serverHandle.url}/api/admin/servers`, {
       headers: { Authorization: `Bearer ${tamperedToken}` }
     });
@@ -312,9 +334,9 @@ test('Central Portal - Public API, Security Hardening & Reseller Flow', async (t
     const secondServer = await makeTestServer(secondInstance.app);
     try {
       const persistedRes = await fetch(`${secondServer.url}/api/admin/servers`, {
-        headers: { Authorization: `Bearer ${loginData.token}` }
+        headers: { Cookie: loginSession.cookieHeader }
       });
-      assert.equal(persistedRes.status, 200, 'El JWT debe seguir siendo válido tras reiniciar la app');
+      assert.equal(persistedRes.status, 200, 'La cookie JWT debe seguir siendo válida tras reiniciar la app');
     } finally {
       secondInstance.closeResources();
       await secondServer.close();
@@ -322,8 +344,9 @@ test('Central Portal - Public API, Security Hardening & Reseller Flow', async (t
   });
 
   await t.test('8. Separación estricta requireAdmin vs requireResellerAuth (joif_live_* bloqueado en Admin)', async () => {
+    const adminLogin = await loginAdminWithCookies(serverHandle.url);
     const keysRes = await fetch(`${serverHandle.url}/api/admin/api-keys`, {
-      headers: { 'x-admin-password': TEST_ADMIN_PASS }
+      headers: adminLogin.adminHeaders
     });
     assert.equal(keysRes.status, 200);
     const keysData = await keysRes.json();
@@ -376,39 +399,33 @@ test('Central Portal - Public API, Security Hardening & Reseller Flow', async (t
     assert.equal(delRes.status, 200);
   });
 
-  await t.test('9. Cambio de contraseña Admin actualiza hash scrypt y borra legacy', async () => {
+  await t.test('9. Cambio de contraseña Admin exige current_password, actualiza hash scrypt y revoca sesiones', async () => {
     const newPass = 'RotatedAdminPass#999';
+    const sess1 = await loginAdminWithCookies(serverHandle.url, TEST_ADMIN_PASS);
+    assert.equal(sess1.res.status, 200);
+
     const changeRes = await fetch(`${serverHandle.url}/api/admin/change-password`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-admin-password': TEST_ADMIN_PASS
-      },
-      body: JSON.stringify({ new_password: newPass })
+      headers: sess1.adminHeaders,
+      body: JSON.stringify({ current_password: TEST_ADMIN_PASS, new_password: newPass })
     });
     assert.equal(changeRes.status, 200);
 
-    // Contraseña anterior rechazada
-    const oldRes = await fetch(`${serverHandle.url}/api/admin/servers`, {
-      headers: { 'x-admin-password': TEST_ADMIN_PASS }
-    });
-    assert.equal(oldRes.status, 401);
+    // Contraseña anterior rechazada en login
+    const oldLogin = await loginAdminWithCookies(serverHandle.url, TEST_ADMIN_PASS);
+    assert.equal(oldLogin.res.status, 401);
 
-    // Contraseña nueva aceptada
-    const newRes = await fetch(`${serverHandle.url}/api/admin/servers`, {
-      headers: { 'x-admin-password': newPass }
-    });
-    assert.equal(newRes.status, 200);
+    // Contraseña nueva aceptada en login
+    const sess2 = await loginAdminWithCookies(serverHandle.url, newPass);
+    assert.equal(sess2.res.status, 200);
 
     // Restaurar para tests siguientes
-    await fetch(`${serverHandle.url}/api/admin/change-password`, {
+    const restoreRes = await fetch(`${serverHandle.url}/api/admin/change-password`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-admin-password': newPass
-      },
-      body: JSON.stringify({ new_password: TEST_ADMIN_PASS })
+      headers: sess2.adminHeaders,
+      body: JSON.stringify({ current_password: newPass, new_password: TEST_ADMIN_PASS })
     });
+    assert.equal(restoreRes.status, 200);
   });
 
   await t.test('10. Verificación por Bot de Telegram y Grupo Oficial', async () => {
@@ -417,12 +434,10 @@ test('Central Portal - Public API, Security Hardening & Reseller Flow', async (t
     const cfgData = await cfgRes.json();
     assert.equal(cfgData.telegram_verification_enabled, false);
 
+    const adminSess = await loginAdminWithCookies(serverHandle.url, TEST_ADMIN_PASS);
     const setRes = await fetch(`${serverHandle.url}/api/admin/settings`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-admin-password': TEST_ADMIN_PASS
-      },
+      headers: adminSess.adminHeaders,
       body: JSON.stringify({
         settings: {
           telegram_verification_enabled: 'true',
@@ -487,7 +502,7 @@ test('Seguridad: Admin no configurado (503) y getClientIp blindado contra spoofi
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  await t.test('1. Login y x-admin-password retornan 503 si no hay admin configurado', async () => {
+  await t.test('1. Login retorna 503 si no hay admin configurado y x-admin-password queda deshabilitado en requireAdmin', async () => {
     const loginRes = await fetch(`${serverHandle.url}/api/admin/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -498,7 +513,7 @@ test('Seguridad: Admin no configurado (503) y getClientIp blindado contra spoofi
     const headerRes = await fetch(`${serverHandle.url}/api/admin/servers`, {
       headers: { 'x-admin-password': 'Admin12345!' }
     });
-    assert.equal(headerRes.status, 503);
+    assert.equal(headerRes.status, 401);
   });
 
   await t.test('2. getClientIp ignora X-Forwarded-For / cloudfront-viewer-address falsificados y valida proxy confiable', () => {
@@ -641,22 +656,15 @@ test('Auspex Sync Integration, Failover, Traffic Light, ChytaPay Webhook & Resel
     database,
     adminPassword: TEST_ADMIN_PASS,
     auspexClient,
+    chytapayEnabled: true,
     chytapayWebhookSecret: TEST_WEBHOOK_SECRET,
     autoStartTelegram: false
   });
   const serverHandle = await makeTestServer(app);
 
-  // Obtener JWT Admin
-  const loginRes = await fetch(`${serverHandle.url}/api/admin/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: TEST_ADMIN_PASS })
-  });
-  const { token: adminToken } = await loginRes.json();
-  const adminHeaders = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${adminToken}`
-  };
+  // Obtener sesión Admin vía cookie HttpOnly + CSRF
+  const loginSession = await loginAdminWithCookies(serverHandle.url, TEST_ADMIN_PASS);
+  const adminHeaders = loginSession.adminHeaders;
 
   t.after(async () => {
     closeResources();
@@ -829,9 +837,22 @@ test('Auspex Sync Integration, Failover, Traffic Light, ChytaPay Webhook & Resel
     assert.equal(pubData.serversCount, 2);
   });
 
-  await t.test('3. Webhook ChytaPay: firma válida, inválida (401), replay (401) e idempotencia', async () => {
+  await t.test('3. Webhook ChytaPay: firma válida, inválida (401), replay (401), orden verificada e idempotencia', async () => {
     const nowSec = Math.floor(Date.now() / 1000);
-    const payloadObj = { order_id: 'ord_chyta_001', subscription_id: 'sub_777', days: 30 };
+    await database.query(
+      `INSERT INTO payment_orders (order_id, subscription_id, days, expected_amount_cents, currency, status, created_at_ms)
+       VALUES (?, ?, ?, ?, ?, 'PENDING', ?)`,
+      ['ord_chyta_001', 'sub_777', 30, 500, 'USD', Date.now()]
+    );
+    const payloadObj = {
+      order_id: 'ord_chyta_001',
+      subscription_id: 'sub_777',
+      status: 'PAID',
+      event_type: 'PAYMENT_PAID',
+      amount: 5,
+      currency: 'USD',
+      days: 30
+    };
     const rawBody = JSON.stringify(payloadObj);
     const validSig = signChytapay(TEST_WEBHOOK_SECRET, String(nowSec), rawBody);
 
@@ -1025,7 +1046,7 @@ test('Auspex Sync Integration, Failover, Traffic Light, ChytaPay Webhook & Resel
     );
   });
 
-  await t.test('7. Regresión QA Bug #4: Fuerza bruta en header x-admin-password bloquea con 429 + Retry-After', async () => {
+  await t.test('7. Regresión QA Bug #4: Fuerza bruta en /api/admin/login bloquea con 429 + Retry-After', async () => {
     const bfApp = createApp({
       database,
       adminPassword: TEST_ADMIN_PASS,
@@ -1036,21 +1057,25 @@ test('Auspex Sync Integration, Failover, Traffic Light, ChytaPay Webhook & Resel
     try {
       const attackerIp = '203.0.113.99';
       for (let i = 0; i < 5; i += 1) {
-        const res = await fetch(`${bfServer.url}/api/admin/servers`, {
+        const res = await fetch(`${bfServer.url}/api/admin/login`, {
+          method: 'POST',
           headers: {
-            'x-admin-password': `WrongPass#${i}`,
+            'Content-Type': 'application/json',
             'CF-Connecting-IP': attackerIp
-          }
+          },
+          body: JSON.stringify({ password: `WrongPass#${i}` })
         });
         assert.equal(res.status, 401);
       }
 
       // 6to intento debe devolver 429 + Retry-After incluso si intenta con la clave real
-      const lockedRes = await fetch(`${bfServer.url}/api/admin/servers`, {
+      const lockedRes = await fetch(`${bfServer.url}/api/admin/login`, {
+        method: 'POST',
         headers: {
-          'x-admin-password': TEST_ADMIN_PASS,
+          'Content-Type': 'application/json',
           'CF-Connecting-IP': attackerIp
-        }
+        },
+        body: JSON.stringify({ password: TEST_ADMIN_PASS })
       });
       assert.equal(lockedRes.status, 429);
       assert.ok(Number(lockedRes.headers.get('retry-after')) > 0);
@@ -1396,24 +1421,18 @@ test('Etapa 1B: Catálogo HMAC-SHA256, Proxy /api/admin/catalog/*, 409 Conflict,
   });
   const serverHandle = await makeTestServer(app);
 
-  // Login admin y validar TTL exacto de 8h
+  // Login admin y validar TTL exacto de 8h vía cookie HttpOnly + CSRF
   const loginBefore = Date.now();
-  const loginRes = await fetch(`${serverHandle.url}/api/admin/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: TEST_ADMIN_PASS })
-  });
+  const loginSession = await loginAdminWithCookies(serverHandle.url, TEST_ADMIN_PASS);
+  const loginRes = loginSession.res;
   assert.equal(loginRes.status, 200);
-  const loginData = await loginRes.json();
+  const loginData = loginSession.data;
   assert.equal(loginData.expires_in_seconds, 8 * 3600);
-  const decodedPayload = JSON.parse(Buffer.from(loginData.token.split('.')[0], 'base64url').toString('utf8'));
+  const decodedPayload = JSON.parse(Buffer.from(loginSession.jar.joif_admin_session.split('.')[0], 'base64url').toString('utf8'));
   const ttlDelta = decodedPayload.exp - loginBefore;
   assert.ok(ttlDelta >= ADMIN_SESSION_TTL_MS - 5000 && ttlDelta <= ADMIN_SESSION_TTL_MS + 5000, 'JWT admin debe durar exactamente 8h');
 
-  const adminHeaders = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${loginData.token}`
-  };
+  const adminHeaders = loginSession.adminHeaders;
 
   t.after(async () => {
     await auditLog.flush();
@@ -1450,7 +1469,7 @@ test('Etapa 1B: Catálogo HMAC-SHA256, Proxy /api/admin/catalog/*, 409 Conflict,
     );
   });
 
-  await t.test('2. POST /api/admin/refresh renueva sesión JWT 8h limpiamente', async () => {
+  await t.test('2. POST /api/admin/refresh renueva sesión JWT 8h limpiamente vía cookie', async () => {
     const refreshRes = await fetch(`${serverHandle.url}/api/admin/refresh`, {
       method: 'POST',
       headers: adminHeaders
@@ -1458,7 +1477,8 @@ test('Etapa 1B: Catálogo HMAC-SHA256, Proxy /api/admin/catalog/*, 409 Conflict,
     assert.equal(refreshRes.status, 200);
     const refreshData = await refreshRes.json();
     assert.equal(refreshData.success, true);
-    assert.ok(refreshData.token);
+    assert.equal(refreshData.token, undefined);
+    assert.ok(refreshData.csrf_token);
     assert.equal(refreshData.expires_in_seconds, 8 * 3600);
   });
 
@@ -1655,7 +1675,8 @@ test('Etapa 1B: Catálogo HMAC-SHA256, Proxy /api/admin/catalog/*, 409 Conflict,
         {
           method: 'PUT',
           headers: {
-            Authorization: `Bearer ${loginData.token}`,
+            Cookie: loginSession.cookieHeader,
+            'X-CSRF-Token': loginSession.jar.joif_csrf,
             'Content-Type': 'application/vnd.android.package-archive'
           },
           body: Buffer.from('tiny')
@@ -1673,7 +1694,8 @@ test('Etapa 1B: Catálogo HMAC-SHA256, Proxy /api/admin/catalog/*, 409 Conflict,
       {
         method: 'PUT',
         headers: {
-          Authorization: `Bearer ${loginData.token}`,
+          Cookie: loginSession.cookieHeader,
+          'X-CSRF-Token': loginSession.jar.joif_csrf,
           'Content-Type': 'application/vnd.android.package-archive',
           'Content-Length': String(fakeApkBuf.length)
         },
@@ -1700,7 +1722,8 @@ test('Etapa 1B: Catálogo HMAC-SHA256, Proxy /api/admin/catalog/*, 409 Conflict,
           method: 'PUT',
           path: `${parsed.pathname}${parsed.search}`,
           headers: {
-            Authorization: `Bearer ${loginData.token}`,
+            Cookie: loginSession.cookieHeader,
+            'X-CSRF-Token': loginSession.jar.joif_csrf,
             'Content-Type': 'application/octet-stream',
             'Content-Length': String(MAX_APK_BYTES + 1024)
           }
@@ -1742,7 +1765,8 @@ test('Etapa 1B: Catálogo HMAC-SHA256, Proxy /api/admin/catalog/*, 409 Conflict,
             method: 'PUT',
             path: `${parsed.pathname}${parsed.search}`,
             headers: {
-              Authorization: `Bearer ${loginData.token}`,
+              Cookie: loginSession.cookieHeader,
+              'X-CSRF-Token': loginSession.jar.joif_csrf,
               'Content-Type': 'application/octet-stream',
               'Transfer-Encoding': 'chunked'
             }
@@ -1992,10 +2016,7 @@ test('Fase 4: VIP_SEAT (CLAIM_ANY_HWID & PREBOUND_HWID), reset-binding, transfer
     autoStartTelegram: false
   });
   const serverHandle = await makeTestServer(portalApp.app);
-  const adminHeaders = {
-    'Content-Type': 'application/json',
-    'x-admin-password': TEST_ADMIN_PASS
-  };
+  const { adminHeaders } = await loginAdminWithCookies(serverHandle.url, TEST_ADMIN_PASS);
 
   try {
     await t.test('1. Alta VIP_SEAT CLAIM_ANY_HWID y PREBOUND_HWID con validaciones estrictas', async () => {
@@ -2094,13 +2115,14 @@ test('Fase 4: VIP_SEAT (CLAIM_ANY_HWID & PREBOUND_HWID), reset-binding, transfer
       assert.equal(redactSecrets('{"activation_code": "SECRET123", "ssh_pass": "PASS99"}').includes('SECRET123'), false);
     });
 
-    await t.test('4. public/index.html expone UI VIP Seat, Resetear Binding, Cambiar Dispositivo y aviso canal/firma', () => {
+    await t.test('4. public/index.html + public/users-ui.js exponen UI VIP Seat, Resetear Binding, Cambiar Dispositivo y aviso canal/firma', () => {
       const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+      const usersUi = fs.readFileSync(path.join(__dirname, 'public', 'users-ui.js'), 'utf8');
       assert.ok(html.includes('btnModeVipSeatClaim'));
       assert.ok(html.includes('btnModeVipSeatPrebound'));
       assert.ok(html.includes('auspexSeatCodesGrid'));
-      assert.ok(html.includes('data-user-action="reset-binding"'));
-      assert.ok(html.includes('data-user-action="transfer"'));
+      assert.ok(usersUi.includes("action: 'reset-binding'") && usersUi.includes('Resetear Binding'));
+      assert.ok(usersUi.includes("action: 'transfer'") && usersUi.includes('Transferir Dispositivo'));
       assert.ok(html.includes('OTA') && html.includes('Amazon Appstore') && html.includes('Play App Signing'));
     });
   } finally {
@@ -2210,7 +2232,10 @@ test('Auditoría run-1 (P0-P3): CF Access fail-closed, Reseller IDOR/límites, T
         body: JSON.stringify({ password: TEST_ADMIN_PASS })
       });
       assert.equal(withHeader.status, 200);
-      assert.ok((await withHeader.json()).token);
+      const cfBody = await withHeader.json();
+      assert.equal(cfBody.token, undefined);
+      assert.ok(cfBody.csrf_token);
+      assert.ok(withHeader.headers.getSetCookie().some((c) => c.startsWith('joif_admin_session=')));
     } finally {
       appBundle.closeResources();
       await srv.close();
@@ -2408,42 +2433,32 @@ test('Auditoría run-1 (P0-P3): CF Access fail-closed, Reseller IDOR/límites, T
     const srv = await makeTestServer(appBundle.app);
 
     try {
-      const login1 = await fetch(`${srv.url}/api/admin/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: TEST_ADMIN_PASS })
-      });
-      const jwt1 = (await login1.json()).token;
+      const sess1 = await loginAdminWithCookies(srv.url, TEST_ADMIN_PASS);
 
       const rotRes = await fetch(`${srv.url}/api/admin/change-password`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwt1}` },
-        body: JSON.stringify({ new_password: 'NewRotatedAdmin#2026!' })
+        headers: sess1.adminHeaders,
+        body: JSON.stringify({ current_password: TEST_ADMIN_PASS, new_password: 'NewRotatedAdmin#2026!' })
       });
       assert.equal(rotRes.status, 200);
 
-      // JWT previo debe fallar tanto en rutas admin como en /refresh
+      // Cookie previa debe fallar tanto en rutas admin como en /refresh
       const staleSettings = await fetch(`${srv.url}/api/admin/settings`, {
-        headers: { Authorization: `Bearer ${jwt1}` }
+        headers: { Cookie: sess1.cookieHeader }
       });
       assert.equal(staleSettings.status, 401);
 
       const staleRefresh = await fetch(`${srv.url}/api/admin/refresh`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${jwt1}` }
+        headers: sess1.adminHeaders
       });
       assert.equal(staleRefresh.status, 401);
 
       // Nuevo login con la nueva contraseña sí funciona
-      const login2 = await fetch(`${srv.url}/api/admin/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: 'NewRotatedAdmin#2026!' })
-      });
-      assert.equal(login2.status, 200);
-      const jwt2 = (await login2.json()).token;
+      const sess2 = await loginAdminWithCookies(srv.url, 'NewRotatedAdmin#2026!');
+      assert.equal(sess2.res.status, 200);
       const okSettings = await fetch(`${srv.url}/api/admin/settings`, {
-        headers: { Authorization: `Bearer ${jwt2}` }
+        headers: sess2.adminHeaders
       });
       assert.equal(okSettings.status, 200);
     } finally {
@@ -2477,14 +2492,28 @@ test('Auditoría run-1 (P0-P3): CF Access fail-closed, Reseller IDOR/límites, T
       database,
       adminPassword: TEST_ADMIN_PASS,
       auspexClient: mockAuspex,
+      chytapayEnabled: true,
       chytapayWebhookSecret: TEST_WEBHOOK_SECRET,
       autoStartTelegram: false
     });
     const srv = await makeTestServer(appBundle.app);
 
     try {
+      await database.query(
+        `INSERT INTO payment_orders (order_id, subscription_id, days, expected_amount_cents, currency, status, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, 'PENDING', ?)`,
+        ['ord-retry-001', 'sub_123', 30, 500, 'USD', Date.now()]
+      );
       const nowSec = Math.floor(Date.now() / 1000);
-      const rawBody = JSON.stringify({ order_id: 'ord-retry-001', subscription_id: 'sub_123', days: 30 });
+      const rawBody = JSON.stringify({
+        order_id: 'ord-retry-001',
+        subscription_id: 'sub_123',
+        status: 'PAID',
+        event_type: 'PAYMENT_PAID',
+        amount: 5,
+        currency: 'USD',
+        days: 30
+      });
       const sig = signChytapay(TEST_WEBHOOK_SECRET, String(nowSec), rawBody);
 
       // 1er intento: Auspex responde 503 -> Portal responde 503 (NO 200 varado)
@@ -2506,7 +2535,8 @@ test('Auditoría run-1 (P0-P3): CF Access fail-closed, Reseller IDOR/límites, T
       assert.equal((await res2.json()).processed, true);
 
       // SSRF / HTTP remoto bloqueado en POST /api/admin/servers + headers defensivos + settings allowlist
-      const adminHeaders = { 'Content-Type': 'application/json', 'x-admin-password': TEST_ADMIN_PASS };
+      const adminSess = await loginAdminWithCookies(srv.url, TEST_ADMIN_PASS);
+      const adminHeaders = adminSess.adminHeaders;
       const badMeta = await fetch(`${srv.url}/api/admin/servers`, {
         method: 'POST',
         headers: adminHeaders,
@@ -2540,4 +2570,927 @@ test('Auditoría run-1 (P0-P3): CF Access fail-closed, Reseller IDOR/límites, T
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+});
+
+test('Fase 0 Security Hardening: Cookie/CSRF, CSP sin CDN, scrypt async, ChytaPay fraude, SSRF DNS Rebinding, LRU y Hash-Chain', async (t) => {
+  await t.test('1. Auth Admin: x-admin-password bloqueado fuera de /login, Cookie HttpOnly+CSRF, /session, /logout y change-password con current_password + Telegram', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-f0-auth-'));
+    const database = createDatabase({ dbPath: path.join(tmpDir, 'portal.sqlite'), adminPassword: TEST_ADMIN_PASS });
+    const tgAlerts = [];
+    const auditLog = createAuditLog({
+      dataDir: tmpDir,
+      telegramBotToken: '999999:FAKE_TOKEN_FOR_AUDIT_TEST_123456',
+      telegramChatId: '-100123456',
+      fetcher: async (_url, init) => {
+        tgAlerts.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+    });
+
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    let appBundle;
+    let srv;
+    try {
+      // NODE_ENV=production sin REQUIRE_CF_ACCESS debe fallar cerrado (throw)
+      assert.throws(
+        () => createApp({ database, adminPassword: TEST_ADMIN_PASS, autoStartTelegram: false }),
+        /REQUIRE_CF_ACCESS=true exige configurar CF_ACCESS_TEAM_DOMAIN/
+      );
+
+      appBundle = createApp({
+        database,
+        adminPassword: TEST_ADMIN_PASS,
+        requireCfAccess: false,
+        trustProxy: true,
+        auditLog,
+        autoStartTelegram: false
+      });
+      srv = await makeTestServer(appBundle.app);
+
+      // x-admin-password rechazado en rutas admin
+      const hdrBlocked = await fetch(`${srv.url}/api/admin/settings`, {
+        headers: { 'x-admin-password': TEST_ADMIN_PASS }
+      });
+      assert.equal(hdrBlocked.status, 401);
+      assert.equal((await hdrBlocked.json()).code, 'ADMIN_HEADER_PASSWORD_DISABLED');
+
+      // Login tras proxy HTTPS emite cookies HttpOnly + Secure + SameSite=Strict + CSRF
+      const loginSess = await loginAdminWithCookies(srv.url, TEST_ADMIN_PASS, { 'X-Forwarded-Proto': 'https' });
+      assert.equal(loginSess.res.status, 200);
+      const cookieLine = loginSess.setCookies.find((c) => c.startsWith('joif_admin_session='));
+      assert.ok(/HttpOnly/i.test(cookieLine) && /SameSite=Strict/i.test(cookieLine) && /;\s*Secure\b/i.test(cookieLine));
+
+      // GET /api/admin/session devuelve estado autenticado
+      const sessRes = await fetch(`${srv.url}/api/admin/session`, {
+        headers: { Cookie: loginSess.cookieHeader }
+      });
+      assert.equal(sessRes.status, 200);
+      assert.equal((await sessRes.json()).authenticated, true);
+
+      // Mutación con cookie SIN X-CSRF-Token -> 403 CSRF_INVALID
+      const noCsrfRes = await fetch(`${srv.url}/api/admin/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: loginSess.cookieHeader },
+        body: JSON.stringify({ settings: { site_title: 'Hijacked' } })
+      });
+      assert.equal(noCsrfRes.status, 403);
+      assert.equal((await noCsrfRes.json()).code, 'CSRF_INVALID');
+
+      // change-password sin current_password -> 400
+      const missingCurRes = await fetch(`${srv.url}/api/admin/change-password`, {
+        method: 'POST',
+        headers: loginSess.adminHeaders,
+        body: JSON.stringify({ new_password: 'NewPassValid#123' })
+      });
+      assert.equal(missingCurRes.status, 400);
+      assert.equal((await missingCurRes.json()).code, 'CURRENT_PASSWORD_REQUIRED');
+
+      // change-password con current_password errónea -> 401
+      const wrongCurRes = await fetch(`${srv.url}/api/admin/change-password`, {
+        method: 'POST',
+        headers: loginSess.adminHeaders,
+        body: JSON.stringify({ current_password: 'WrongPassword!', new_password: 'NewPassValid#123' })
+      });
+      assert.equal(wrongCurRes.status, 401);
+
+      // change-password válido -> 200, auditLog, alerta Telegram, limpia cookie e invalida sesión previa
+      const okChangeRes = await fetch(`${srv.url}/api/admin/change-password`, {
+        method: 'POST',
+        headers: loginSess.adminHeaders,
+        body: JSON.stringify({ current_password: TEST_ADMIN_PASS, new_password: 'NewPassValid#123' })
+      });
+      assert.equal(okChangeRes.status, 200);
+      await auditLog.flush();
+      assert.ok(tgAlerts.some((m) => String(m.text).includes('Contraseña Admin modificada')));
+      assert.ok(auditLog.getRecent(10).some((e) => e.action === 'ADMIN_PASSWORD_CHANGED'));
+
+      // Logout limpia cookies limpiamente en nueva sesión
+      const sess2 = await loginAdminWithCookies(srv.url, 'NewPassValid#123');
+      assert.equal(sess2.res.status, 200);
+      const logoutRes = await fetch(`${srv.url}/api/admin/logout`, {
+        method: 'POST',
+        headers: sess2.adminHeaders
+      });
+      assert.equal(logoutRes.status, 200);
+      const logoutCookies = logoutRes.headers.getSetCookie();
+      assert.ok(logoutCookies.some((c) => c.startsWith('joif_admin_session=;') || c.includes('Max-Age=0')));
+      await auditLog.flush();
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (appBundle) appBundle.closeResources();
+      if (srv) await srv.close();
+      await database.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('2. CSP estricta, CSS/JS locales sin CDNs externos ni localStorage de token y sintaxis JS válida', async () => {
+    const { execFileSync } = require('node:child_process');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-f0-csp-'));
+    const database = createDatabase({ dbPath: path.join(tmpDir, 'portal.sqlite'), adminPassword: TEST_ADMIN_PASS });
+    const appBundle = createApp({ database, adminPassword: TEST_ADMIN_PASS, autoStartTelegram: false });
+    const srv = await makeTestServer(appBundle.app);
+
+    try {
+      const indexHtml = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+      const appJs = fs.readFileSync(path.join(__dirname, 'public', 'app.js'), 'utf8');
+      const catalogJs = fs.readFileSync(path.join(__dirname, 'public', 'catalog-ui.js'), 'utf8');
+      const themeJs = fs.readFileSync(path.join(__dirname, 'public', 'theme-init.js'), 'utf8');
+      assert.equal(fs.existsSync(path.join(__dirname, 'public', 'styles.css')), true);
+      assert.equal(fs.existsSync(path.join(__dirname, 'public', 'vendor', 'fontawesome', 'css', 'all.min.css')), true);
+
+      // Sin CDNs ni handlers inline ni localStorage admin token
+      assert.equal(indexHtml.includes('cdn.tailwindcss.com'), false);
+      assert.equal(indexHtml.includes('cdnjs.cloudflare.com/ajax'), false);
+      assert.equal(indexHtml.includes('fonts.googleapis.com'), false);
+      assert.equal(/\son(?:click|change|input|submit|keydown|keyup)=/i.test(indexHtml), false);
+      assert.equal(indexHtml.includes('mivpn_admin_token'), false);
+      assert.equal(appJs.includes('mivpn_admin_token'), false);
+      assert.equal(catalogJs.includes('mivpn_admin_token'), false);
+
+      // Validación sintáctica JS de todos los scripts del frontend
+      for (const rel of ['public/theme-init.js', 'public/app.js', 'public/catalog-ui.js']) {
+        execFileSync(process.execPath, ['--check', path.join(__dirname, rel)], { stdio: 'pipe' });
+      }
+      assert.ok(themeJs.includes('admin-domain-mode'));
+
+      const homeRes = await fetch(`${srv.url}/`);
+      assert.equal(homeRes.status, 200);
+      const csp = String(homeRes.headers.get('content-security-policy') || '');
+      assert.ok(csp.includes("default-src 'self'"));
+      assert.ok(csp.includes("script-src 'self'"));
+      assert.ok(csp.includes("object-src 'none'"));
+      assert.ok(csp.includes("frame-ancestors 'none'"));
+    } finally {
+      appBundle.closeResources();
+      await srv.close();
+      await database.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('3. ChytaPay deshabilitado por defecto (503) y validación antifraude (status, days, amount/currency, stale PROCESSING >120s)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-f0-chyta-'));
+    const database = createDatabase({ dbPath: path.join(tmpDir, 'portal.sqlite'), adminPassword: TEST_ADMIN_PASS });
+    const auditLog = createAuditLog({ dataDir: tmpDir });
+    let auspexCalls = 0;
+    const mockAuspex = createAuspexClient({
+      primaryUrl: 'https://sync.test.local',
+      adminSecret: 'auspex_secret_12345678901234567890',
+      fetcher: async () => {
+        auspexCalls += 1;
+        return new Response(JSON.stringify({ ok: true, renewed_days: 30 }), { status: 200 });
+      }
+    });
+
+    // A: Deshabilitado por defecto aun si CHYTAPAY_WEBHOOK_SECRET estuviera presente
+    const disabledApp = createApp({
+      database,
+      adminPassword: TEST_ADMIN_PASS,
+      chytapayWebhookSecret: TEST_WEBHOOK_SECRET,
+      autoStartTelegram: false
+    });
+    const disabledSrv = await makeTestServer(disabledApp.app);
+    try {
+      const disRes = await fetch(`${disabledSrv.url}/api/webhooks/chytapay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      assert.equal(disRes.status, 503);
+      assert.equal((await disRes.json()).code, 'WEBHOOK_DISABLED');
+    } finally {
+      disabledApp.closeResources();
+      await disabledSrv.close();
+    }
+
+    // B: Habilitado con validaciones estrictas
+    const enabledApp = createApp({
+      database,
+      adminPassword: TEST_ADMIN_PASS,
+      auspexClient: mockAuspex,
+      auditLog,
+      chytapayEnabled: true,
+      chytapayWebhookSecret: TEST_WEBHOOK_SECRET,
+      autoStartTelegram: false
+    });
+    const srv = await makeTestServer(enabledApp.app);
+
+    const postSigned = (obj) => {
+      const ts = String(Math.floor(Date.now() / 1000));
+      const raw = JSON.stringify(obj);
+      const sig = signChytapay(TEST_WEBHOOK_SECRET, ts, raw);
+      return fetch(`${srv.url}/api/webhooks/chytapay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Chytapay-Timestamp': ts, 'X-Chytapay-Signature': sig },
+        body: raw
+      });
+    };
+
+    try {
+      await database.query(
+        `INSERT INTO payment_orders (order_id, subscription_id, days, expected_amount_cents, currency, status, created_at_ms)
+         VALUES ('ord_f0_1', 'sub_f0_1', 30, 1000, 'USD', 'PENDING', ?)`,
+        [Date.now()]
+      );
+
+      // Pending no renueva y NO bloquea la orden para el futuro PAID
+      const pendRes = await postSigned({ order_id: 'ord_f0_1', subscription_id: 'sub_f0_1', status: 'pending', amount: 10, currency: 'USD', days: 30 });
+      assert.equal(pendRes.status, 200);
+      assert.equal((await pendRes.json()).reason, 'PAYMENT_PENDING');
+      assert.equal(auspexCalls, 0);
+
+      // Refunded rechazado sin renovar y auditado
+      const refRes = await postSigned({ order_id: 'ord_f0_1', subscription_id: 'sub_f0_1', status: 'refunded', amount: 10, currency: 'USD', days: 30 });
+      assert.equal(refRes.status, 200);
+      assert.equal((await refRes.json()).reason, 'PAYMENT_NOT_APPROVED');
+      assert.equal(auspexCalls, 0);
+
+      // Days inválido -> 400 FIELD_INVALID (sin fallback silencioso a 30)
+      const badDaysRes = await postSigned({ order_id: 'ord_f0_1', subscription_id: 'sub_f0_1', status: 'PAID', amount: 10, currency: 'USD', days: 'abc' });
+      assert.equal(badDaysRes.status, 400);
+      assert.equal((await badDaysRes.json()).code, 'FIELD_INVALID');
+
+      // Monto menor o moneda distinta -> 422 ORDER_MISMATCH
+      const badAmtRes = await postSigned({ order_id: 'ord_f0_1', subscription_id: 'sub_f0_1', status: 'PAID', amount: 1, currency: 'USD', days: 30 });
+      assert.equal(badAmtRes.status, 422);
+      assert.equal((await badAmtRes.json()).code, 'ORDER_MISMATCH');
+
+      const badCurRes = await postSigned({ order_id: 'ord_f0_1', subscription_id: 'sub_f0_1', status: 'PAID', amount: 10, currency: 'ARS', days: 30 });
+      assert.equal(badCurRes.status, 422);
+      assert.equal((await badCurRes.json()).code, 'ORDER_MISMATCH');
+
+      // Simular PROCESSING huérfano (> 120s atrás) -> debe reclamarse y procesarse
+      await database.query(
+        `INSERT INTO webhook_events (provider, event_id, status, payload_hash, updated_at_ms)
+         VALUES ('chytapay', 'ord_f0_1', 'PROCESSING', 'stalehash', ?)`,
+        [Date.now() - 180000]
+      );
+      const okPaidRes = await postSigned({ order_id: 'ord_f0_1', subscription_id: 'sub_f0_1', status: 'PAID', amount: 10, currency: 'USD', days: 30 });
+      assert.equal(okPaidRes.status, 200);
+      assert.equal((await okPaidRes.json()).processed, true);
+      assert.equal(auspexCalls, 1);
+
+      await auditLog.flush();
+      assert.ok(auditLog.getRecent(20).some((e) => e.action === 'CHYTAPAY_RENEWAL_PROCESSED'));
+    } finally {
+      enabledApp.closeResources();
+      await srv.close();
+      await database.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('4. SSRF DNS Rebinding bloqueado, auditLog en renewSubscription, LRU rate-limit y Hash-Chain en audit-log.history.jsonl', async () => {
+    // A: DNS Rebinding rechazado en resolveAndValidateEdgeUrl y checkEdgeHealth
+    const dnsLocalRebind = await resolveAndValidateEdgeUrl('https://evil-rebind.example.com:3000', {
+      lookupFn: async () => [{ address: '127.0.0.1', family: 4 }]
+    });
+    assert.equal(dnsLocalRebind.valid, false);
+    assert.equal(dnsLocalRebind.code, 'SSRF_DNS_REBINDING_BLOCKED');
+
+    const dnsRfc1918Rebind = await resolveAndValidateEdgeUrl('https://internal-vps.example.com', {
+      lookupFn: async () => [{ address: '10.0.5.12', family: 4 }]
+    });
+    assert.equal(dnsRfc1918Rebind.valid, false);
+    assert.equal(dnsRfc1918Rebind.code, 'SSRF_DNS_REBINDING_BLOCKED');
+
+    const healthBlocked = await checkEdgeHealth('https://evil-imds.example.com', 'sec', 2000, {
+      lookupFn: async () => [{ address: '169.254.169.254', family: 4 }]
+    });
+    assert.equal(healthBlocked.online, false);
+    assert.equal(healthBlocked.code, 'SSRF_DNS_REBINDING_BLOCKED');
+
+    // A2: LRU acotado en rate-limiter y AntibotChallengeCache (maxEntries = 3)
+    const { createRateLimiter, AntibotChallengeCache } = require('./server');
+    const tinyLimiter = createRateLimiter({ windowMs: 60000, max: 10, maxEntries: 3, getKey: (r) => r.ip });
+    for (const ip of ['1.1.1.1', '2.2.2.2', '3.3.3.3', '4.4.4.4', '5.5.5.5']) {
+      tinyLimiter({ ip }, { setHeader() {}, status() { return { json() {} }; } }, () => {});
+    }
+    assert.equal(tinyLimiter.size(), 3);
+    tinyLimiter.close();
+
+    const tinyAntibot = new AntibotChallengeCache({ maxEntries: 2 });
+    tinyAntibot.recordFailure('9.9.9.1');
+    tinyAntibot.recordFailure('9.9.9.2');
+    tinyAntibot.recordFailure('9.9.9.3');
+    assert.equal(tinyAntibot.failedAttempts.size, 2);
+    tinyAntibot.close();
+
+    // B: auditLog en renewSubscription + verificación de Hash-Chain en audit-log.history.jsonl
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-f0-chain-'));
+    const database = createDatabase({ dbPath: path.join(tmpDir, 'portal.sqlite'), adminPassword: TEST_ADMIN_PASS });
+    const auditLog = createAuditLog({ dataDir: tmpDir });
+    const mockAuspex = createAuspexClient({
+      primaryUrl: 'https://sync.test.local',
+      adminSecret: 'auspex_secret_12345678901234567890',
+      fetcher: async () => new Response(JSON.stringify({ ok: true, sub_id: 'sub_chain' }), { status: 200 })
+    });
+    const appBundle = createApp({
+      database,
+      adminPassword: TEST_ADMIN_PASS,
+      auspexClient: mockAuspex,
+      auditLog,
+      autoStartTelegram: false
+    });
+    const srv = await makeTestServer(appBundle.app);
+
+    try {
+      const adminSess = await loginAdminWithCookies(srv.url, TEST_ADMIN_PASS);
+      const renewRes = await fetch(`${srv.url}/api/admin/auspex/subscriptions/sub_chain/renew`, {
+        method: 'POST',
+        headers: adminSess.adminHeaders,
+        body: JSON.stringify({ days: 15 })
+      });
+      assert.equal(renewRes.status, 200);
+      await auditLog.flush();
+
+      assert.ok(auditLog.getRecent(10).some((e) => e.action === 'AUSPEX_SUBSCRIPTION_RENEW' && e.resource_id === 'sub_chain'));
+      const chainOk = auditLog.verifyHistoryChain();
+      assert.equal(chainOk.valid, true);
+      assert.ok(chainOk.count >= 2);
+
+      // Detectar adulteración en audit-log.history.jsonl
+      const histRaw = fs.readFileSync(auditLog.historyPath, 'utf8').trim().split('\n');
+      const tamperedFirst = JSON.parse(histRaw[0]);
+      tamperedFirst.summary = 'ALTERED_SUMMARY';
+      histRaw[0] = JSON.stringify(tamperedFirst);
+      fs.writeFileSync(auditLog.historyPath, histRaw.join('\n') + '\n', 'utf8');
+      const chainBroken = auditLog.verifyHistoryChain();
+      assert.equal(chainBroken.valid, false);
+      assert.equal(chainBroken.reason, 'HASH_ALTERADO');
+    } finally {
+      appBundle.closeResources();
+      await srv.close();
+      await database.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+test('Fase 1 - Usuarios BFF hacia Auspex, Export CSV seguro y UI modular', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-f1-users-'));
+  const database = createDatabase({ dbPath: path.join(tmpDir, 'portal.sqlite'), adminPassword: TEST_ADMIN_PASS });
+  await database.ready;
+  const auditLog = createAuditLog({ dataDir: tmpDir });
+
+  const auspexCalls = [];
+  const sampleUsers = [
+    {
+      user_id: 'usr_formula_1',
+      username: 'vip_cliente01',
+      alias: '=cmd|\'/C calc\'!A0',
+      tier: 'VIP',
+      auth_mode: 'VIP_SEAT',
+      status: 'ACTIVE',
+      hwid: 'hwid_01',
+      seat_id: 'seat_01',
+      subscription_id: 'sub_01',
+      reseller_id: '+res_evil',
+      max_connections: 2,
+      expires_at: Date.now() + 10 * 86400000,
+      total_bytes_used: 536870912,
+      quota_bytes: 5368709120,
+      online_sessions_count: 1,
+      tags: ['@vip', '-promo'],
+      whatsapp: '+5491122334455',
+      ban_category: null,
+      created_at: Date.now() - 86400000,
+      ssh_pass: 'SECRET_SHOULD_NOT_EXPORT',
+      activation_code: 'ACT-SECRET-999',
+      device_token_hash: 'hash_secret_123'
+    }
+  ];
+
+  const mockAuspex = createAuspexClient({
+    primaryUrl: 'https://sync.test.local',
+    adminSecret: 'auspex_secret_12345678901234567890',
+    fetcher: async (url, opts = {}) => {
+      const parsed = new URL(url);
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      auspexCalls.push({ method: opts.method, pathname: parsed.pathname, search: Object.fromEntries(parsed.searchParams), body });
+
+      if (opts.method === 'GET' && parsed.pathname === '/api/v1/admin/users') {
+        return new Response(JSON.stringify({
+          ok: true,
+          total: sampleUsers.length,
+          page: Number(parsed.searchParams.get('page') || 1),
+          limit: Number(parsed.searchParams.get('limit') || 25),
+          total_pages: 1,
+          facets: { by_status: { ACTIVE: 1, BANNED: 0, SUSPENDED: 0, PENDING_ACTIVATION: 0, DELETED_SOFT: 0 }, online_count: 1 },
+          users: sampleUsers
+        }), { status: 200 });
+      }
+      if (parsed.pathname === '/api/v1/admin/users/usr_formula_1/unban' && body?.confirm_abuse !== true) {
+        return new Response(JSON.stringify({ ok: false, code: 'ABUSE_CONFIRMATION_REQUIRED', error: 'Requiere confirm_abuse' }), { status: 409 });
+      }
+      if (parsed.pathname === '/api/v1/admin/users/batch') {
+        return new Response(JSON.stringify({ ok: true, action: body.action, total: body.user_ids.length, succeeded: body.user_ids, failed: [] }), { status: 200 });
+      }
+      if (parsed.pathname.endsWith('/change-password')) {
+        return new Response(JSON.stringify({ ok: true, user_id: 'usr_formula_1', username: 'vip_cliente01', ssh_pass: 'Rotado#999', binding_version: 3 }), { status: 200 });
+      }
+      if (parsed.pathname.endsWith('/reissue-code')) {
+        return new Response(JSON.stringify({ ok: true, user_id: 'usr_formula_1', seat_id: 'seat_01', activation_code: 'NEWCODE-1234', binding_version: 4 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, user: sampleUsers[0], events: [], sessions: [], notified_nodes: 1 }), { status: 200 });
+    }
+  });
+
+  const appBundle = createApp({
+    database,
+    adminPassword: TEST_ADMIN_PASS,
+    auspexClient: mockAuspex,
+    auditLog,
+    autoStartTelegram: false
+  });
+  const srv = await makeTestServer(appBundle.app);
+
+  try {
+    const adminSess = await loginAdminWithCookies(srv.url, TEST_ADMIN_PASS);
+
+    await t.test('1. Filtros avanzados y paginación en GET /api/admin/auspex/users', async () => {
+      const badRes = await fetch(`${srv.url}/api/admin/auspex/users?status=NO_EXISTE`, {
+        headers: { Cookie: adminSess.cookieHeader }
+      });
+      assert.equal(badRes.status, 400);
+
+      const okRes = await fetch(`${srv.url}/api/admin/auspex/users?q=vip&tier=VIP&status=ACTIVE&auth_mode=VIP_SEAT&reseller_id=r1&tag=soporte&online_only=1&expiring_in_days=3&view=active&page=2&limit=50`, {
+        headers: { Cookie: adminSess.cookieHeader }
+      });
+      assert.equal(okRes.status, 200);
+      const lastCall = auspexCalls[auspexCalls.length - 1];
+      assert.equal(lastCall.search.status, 'ACTIVE');
+      assert.equal(lastCall.search.auth_mode, 'VIP_SEAT');
+      assert.equal(lastCall.search.online_only, '1');
+      assert.equal(lastCall.search.expiring_in_days, '3');
+      assert.equal(lastCall.search.view, 'active');
+      assert.equal(lastCall.search.page, '2');
+      assert.equal(lastCall.search.limit, '50');
+    });
+
+    await t.test('2. Exportación CSV segura contra Formula Injection y sin secretos', async () => {
+      const csvRes = await fetch(`${srv.url}/api/admin/auspex/users/export.csv?tier=VIP`, {
+        headers: { Cookie: adminSess.cookieHeader }
+      });
+      assert.equal(csvRes.status, 200);
+      assert.match(csvRes.headers.get('content-type') || '', /text\/csv/i);
+      assert.equal(csvRes.headers.get('x-content-type-options'), 'nosniff');
+      const csvText = await csvRes.text();
+
+      // Celdas que inician por =, +, -, @ deben ir prefijadas con apóstrofe '
+      assert.ok(csvText.includes('"\'=cmd|'), 'Debe neutralizar celda con =');
+      assert.ok(csvText.includes('"\'+res_evil"'), 'Debe neutralizar celda con +');
+      assert.ok(csvText.includes('"\'@vip|-promo"'), 'Debe neutralizar celda con @');
+      // Nunca exponer secretos
+      assert.ok(!csvText.includes('SECRET_SHOULD_NOT_EXPORT'));
+      assert.ok(!csvText.includes('ACT-SECRET-999'));
+      assert.ok(!csvText.includes('hash_secret_123'));
+    });
+
+    await t.test('3. Todas las operaciones BFF de Fase 1 + validaciones y lote <= 100', async () => {
+      // GET detalle, live, timeline
+      for (const suffix of ['', '/live', '/timeline']) {
+        const r = await fetch(`${srv.url}/api/admin/auspex/users/usr_formula_1${suffix}`, {
+          headers: { Cookie: adminSess.cookieHeader }
+        });
+        assert.equal(r.status, 200);
+      }
+
+      // PATCH CRM / cuota / max_connections
+      const badWa = await fetch(`${srv.url}/api/admin/auspex/users/usr_formula_1`, {
+        method: 'PATCH',
+        headers: adminSess.adminHeaders,
+        body: JSON.stringify({ whatsapp: '112233' })
+      });
+      assert.equal(badWa.status, 400);
+
+      const okPatch = await fetch(`${srv.url}/api/admin/auspex/users/usr_formula_1`, {
+        method: 'PATCH',
+        headers: adminSess.adminHeaders,
+        body: JSON.stringify({ delta_days: 15, max_connections: 3, whatsapp: '+5491122334455', tags: ['vip'] })
+      });
+      assert.equal(okPatch.status, 200);
+
+      // Unban propaga 409 ABUSE_CONFIRMATION_REQUIRED y acepta confirm_abuse: true
+      const unban409 = await fetch(`${srv.url}/api/admin/auspex/users/usr_formula_1/unban`, {
+        method: 'POST',
+        headers: adminSess.adminHeaders,
+        body: JSON.stringify({ reason: 'Check' })
+      });
+      assert.equal(unban409.status, 409);
+
+      const unbanOk = await fetch(`${srv.url}/api/admin/auspex/users/usr_formula_1/unban`, {
+        method: 'POST',
+        headers: adminSess.adminHeaders,
+        body: JSON.stringify({ reason: 'Verificado', confirm_abuse: true })
+      });
+      assert.equal(unbanOk.status, 200);
+
+      // Suspend, unsuspend, restore, reset-usage, kick, change-password, reissue-code, convert-tier
+      for (const [ep, payload] of [
+        ['/suspend', { freeze_expiration: true, reason: 'Pausa' }],
+        ['/unsuspend', {}],
+        ['/restore', {}],
+        ['/reset-usage', {}],
+        ['/kick', { server_id: 'usa-01', pid: 1234, reason: 'ADMIN_KICK' }],
+        ['/change-password', {}],
+        ['/reissue-code', { code_length: 12, activation_ttl_hours: 48 }],
+        ['/convert-tier', { target_tier: 'FREE' }]
+      ]) {
+        const res = await fetch(`${srv.url}/api/admin/auspex/users/usr_formula_1${ep}`, {
+          method: 'POST',
+          headers: adminSess.adminHeaders,
+          body: JSON.stringify(payload)
+        });
+        assert.equal(res.status, 200, `Falló endpoint ${ep}`);
+      }
+
+      // DELETE soft vs hard (exige confirm_username)
+      const softDel = await fetch(`${srv.url}/api/admin/auspex/users/usr_formula_1?mode=soft`, {
+        method: 'DELETE',
+        headers: adminSess.adminHeaders
+      });
+      assert.equal(softDel.status, 200);
+
+      const hardNoConfirm = await fetch(`${srv.url}/api/admin/auspex/users/usr_formula_1?mode=hard`, {
+        method: 'DELETE',
+        headers: adminSess.adminHeaders,
+        body: JSON.stringify({})
+      });
+      assert.equal(hardNoConfirm.status, 400);
+
+      const hardOk = await fetch(`${srv.url}/api/admin/auspex/users/usr_formula_1?mode=hard`, {
+        method: 'DELETE',
+        headers: adminSess.adminHeaders,
+        body: JSON.stringify({ confirm_username: 'vip_cliente01' })
+      });
+      assert.equal(hardOk.status, 200);
+
+      // Batch > 100 rechazado; <= 100 aceptado
+      const tooManyIds = Array.from({ length: 101 }, (_, i) => `usr_${i}`);
+      const batchTooMany = await fetch(`${srv.url}/api/admin/auspex/users/batch`, {
+        method: 'POST',
+        headers: adminSess.adminHeaders,
+        body: JSON.stringify({ action: 'suspend', user_ids: tooManyIds })
+      });
+      assert.equal(batchTooMany.status, 400);
+
+      const batchOk = await fetch(`${srv.url}/api/admin/auspex/users/batch`, {
+        method: 'POST',
+        headers: adminSess.adminHeaders,
+        body: JSON.stringify({ action: 'suspend', user_ids: ['usr_formula_1'], params: { freeze_expiration: true } })
+      });
+      assert.equal(batchOk.status, 200);
+
+      // Auditoría jamás guarda ssh_pass ni activation_code generados
+      await auditLog.flush();
+      const histRaw = fs.readFileSync(auditLog.historyPath, 'utf8');
+      assert.ok(!histRaw.includes('Rotado#999'));
+      assert.ok(!histRaw.includes('NEWCODE-1234'));
+    });
+
+    await t.test('4. UI modular public/users-ui.js sin diálogos nativos ni inline JS', () => {
+      const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+      const usersUi = fs.readFileSync(path.join(__dirname, 'public', 'users-ui.js'), 'utf8');
+      const appJs = fs.readFileSync(path.join(__dirname, 'public', 'app.js'), 'utf8');
+
+      assert.ok(html.includes('<script src="/users-ui.js"></script>'));
+      assert.ok(!/\son[a-z]+\s*=/i.test(html), 'index.html no debe contener inline handlers');
+      assert.ok(!/\b(alert|confirm|prompt)\s*\(/.test(usersUi), 'users-ui.js no debe usar alert/confirm/prompt');
+      assert.ok(!appJs.includes('banAuspexUser(') && !appJs.includes('renewAuspexSubscription('));
+    });
+  } finally {
+    appBundle.closeResources();
+    await srv.close();
+    await database.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Fase 2 - Portal Multi-Rol Revendedores JCr, Recarga Manual, API Keys v2 SHA-256 y Deprecación v1', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-f2-reseller-'));
+  const database = createDatabase({ dbPath: path.join(tmpDir, 'portal.sqlite'), adminPassword: TEST_ADMIN_PASS });
+  await database.ready;
+  const auditLog = createAuditLog({ dataDir: tmpDir });
+
+  const auspexTopups = [];
+  const auspexV2Calls = [];
+  const seededUsers = [
+    { user_id: 'vip:seat_a1', username: 'cli_alfa', tier: 'VIP', auth_mode: 'VIP_SEAT', status: 'PENDING_ACTIVATION', reseller_id: 'res_alfa', max_connections: 1, expires_at: Date.now() + 86400000, created_at: Date.now() - 3600000 },
+    { user_id: 'vip:seat_b1', username: 'cli_beta', tier: 'VIP', auth_mode: 'VIP_SEAT', status: 'ACTIVE', reseller_id: 'res_beta', max_connections: 1, expires_at: Date.now() + 86400000, created_at: Date.now() - 3600000 }
+  ];
+  let createdResellerSeq = 0;
+
+  const mockAuspex = createAuspexClient({
+    primaryUrl: 'https://sync.test.local',
+    adminSecret: 'auspex_secret_12345678901234567890',
+    fetcher: async (url, opts = {}) => {
+      const parsed = new URL(url);
+      const body = opts.body ? JSON.parse(opts.body) : null;
+
+      if (opts.method === 'POST' && parsed.pathname === '/api/v1/admin/resellers') {
+        createdResellerSeq += 1;
+        const rid = createdResellerSeq === 1 ? 'res_alfa' : 'res_beta';
+        return new Response(JSON.stringify({
+          ok: true,
+          reseller: { reseller_id: rid, name: body.name, level: body.parent_reseller_id ? 2 : 1, balance_milles: 5000, max_active_seats: body.max_active_seats || 50, tier_level: 'BRONCE' }
+        }), { status: 201 });
+      }
+      if (opts.method === 'POST' && parsed.pathname.endsWith('/api-keys')) {
+        const rid = parsed.pathname.split('/')[5];
+        return new Response(JSON.stringify({ ok: true, key_id: `rk_${rid}`, reseller_id: rid, api_key: `joif_res_delegate_${rid}_secret` }), { status: 201 });
+      }
+      if (opts.method === 'GET' && parsed.pathname.startsWith('/api/v1/admin/resellers/')) {
+        const rid = parsed.pathname.split('/').pop();
+        return new Response(JSON.stringify({
+          ok: true,
+          reseller: { reseller_id: rid, name: rid, balance_milles: 5000, max_active_seats: 50, tier_level: 'BRONCE' },
+          ledger: [],
+          traffic_light: { level: 'GREEN', vip_sellable_slots_available: 40 }
+        }), { status: 200 });
+      }
+      if (opts.method === 'POST' && parsed.pathname.endsWith('/topup')) {
+        const rid = parsed.pathname.split('/')[5];
+        auspexTopups.push({ rid, body });
+        return new Response(JSON.stringify({ ok: true, topup_id: `top_${rid}_1`, balance_milles: 5000 + Number(body.amount_milles || 0) }), { status: 200 });
+      }
+      if (opts.method === 'GET' && parsed.pathname === '/api/v1/admin/users') {
+        return new Response(JSON.stringify({ ok: true, total: seededUsers.length, users: seededUsers }), { status: 200 });
+      }
+      if (parsed.pathname.startsWith('/api/v2/reseller/')) {
+        auspexV2Calls.push({ method: opts.method, pathname: parsed.pathname, auth: opts.headers?.Authorization, body });
+        if (parsed.pathname === '/api/v2/reseller/users' && opts.method === 'POST') {
+          return new Response(JSON.stringify({ ok: true, user_id: 'vip:seat_new_1', username: 'vs_new_1', activation_code: 'ACTV-NEW1-2222', price_milles: 1000, balance_milles: 4000 }), { status: 201 });
+        }
+        if (parsed.pathname === '/api/v2/reseller/sub-resellers' && opts.method === 'POST') {
+          return new Response(JSON.stringify({ ok: true, reseller: { reseller_id: 'res_sub_1', level: 2 } }), { status: 201 });
+        }
+        return new Response(JSON.stringify({ ok: true, balance_milles: 4000, refunded_milles: 1000 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+  });
+
+  const appBundle = createApp({
+    database,
+    adminPassword: TEST_ADMIN_PASS,
+    auspexClient: mockAuspex,
+    auditLog,
+    chytapayEnabled: true,
+    chytapayWebhookSecret: TEST_WEBHOOK_SECRET,
+    autoStartTelegram: false
+  });
+  const srv = await makeTestServer(appBundle.app);
+
+  async function loginRole(username, password) {
+    const res = await fetch(`${srv.url}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...(username ? { username } : {}), password })
+    });
+    const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+    const jar = {};
+    for (const sc of setCookies) {
+      const nv = sc.split(';')[0];
+      const eq = nv.indexOf('=');
+      if (eq > 0) jar[nv.slice(0, eq).trim()] = decodeURIComponent(nv.slice(eq + 1).trim());
+    }
+    const cookieHeader = Object.entries(jar).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('; ');
+    const data = await res.json().catch(() => ({}));
+    return {
+      res,
+      data,
+      cookieHeader,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+        ...(jar.joif_csrf ? { 'X-CSRF-Token': jar.joif_csrf } : {})
+      }
+    };
+  }
+
+  try {
+    const adminSess = await loginRole('', TEST_ADMIN_PASS);
+    assert.equal(adminSess.res.status, 200);
+    assert.equal(adminSess.data.role, 'admin');
+
+    // Admin crea cuenta web Reseller (res_alfa) y Master (res_beta)
+    const cr1 = await fetch(`${srv.url}/api/admin/resellers`, {
+      method: 'POST',
+      headers: adminSess.headers,
+      body: JSON.stringify({ username: 'res_alfa_user', display_name: 'Alfa VPN', password: 'ResAlfaPass#2026', role: 'reseller' })
+    });
+    assert.equal(cr1.status, 201);
+
+    const cr2 = await fetch(`${srv.url}/api/admin/resellers`, {
+      method: 'POST',
+      headers: adminSess.headers,
+      body: JSON.stringify({ username: 'master_beta_user', display_name: 'Master Beta', password: 'MasterBetaPass#2026', role: 'master' })
+    });
+    assert.equal(cr2.status, 201);
+
+    await t.test('1. RBAC Multi-Rol, aislamiento por reseller_id y revocación JWT en change-password', async () => {
+      const resSess = await loginRole('res_alfa_user', 'ResAlfaPass#2026');
+      assert.equal(resSess.res.status, 200);
+      assert.equal(resSess.data.role, 'reseller');
+      assert.equal(resSess.data.reseller_id, 'res_alfa');
+
+      // Reseller NO puede entrar a rutas de Admin ni de Master
+      const blockedAdmin = await fetch(`${srv.url}/api/admin/resellers`, { headers: { Cookie: resSess.cookieHeader } });
+      assert.equal(blockedAdmin.status, 401);
+
+      const blockedMaster = await fetch(`${srv.url}/api/reseller/sub-resellers`, {
+        method: 'POST',
+        headers: resSess.headers,
+        body: JSON.stringify({ name: 'Sub No Permitido' })
+      });
+      assert.equal(blockedMaster.status, 401);
+
+      // Dashboard scoped filtra estrictamente a res_alfa (jamás expone cli_beta de res_beta)
+      const dashRes = await fetch(`${srv.url}/api/reseller/dashboard?reseller_id=res_beta`, {
+        headers: { Cookie: resSess.cookieHeader }
+      });
+      assert.equal(dashRes.status, 200);
+      const dash = await dashRes.json();
+      assert.equal(dash.reseller.reseller_id, 'res_alfa');
+      assert.equal(dash.users.length, 1);
+      assert.equal(dash.users[0].username, 'cli_alfa');
+
+      // Crear VIP_SEAT, renovar y reembolso <24h usan su propio delegateKey de Auspex
+      const seatCreate = await fetch(`${srv.url}/api/reseller/users`, {
+        method: 'POST',
+        headers: resSess.headers,
+        body: JSON.stringify({ auth_mode: 'VIP_SEAT', days: 30, max_connections: 2 })
+      });
+      assert.equal(seatCreate.status, 201);
+      assert.equal(auspexV2Calls[auspexV2Calls.length - 1].auth, 'Bearer joif_res_delegate_res_alfa_secret');
+
+      const renewRes = await fetch(`${srv.url}/api/reseller/users/vip:seat_a1/renew`, {
+        method: 'POST',
+        headers: resSess.headers,
+        body: JSON.stringify({ days: 30 })
+      });
+      assert.equal(renewRes.status, 200);
+
+      const refundRes = await fetch(`${srv.url}/api/reseller/users/vip:seat_a1/refund`, {
+        method: 'POST',
+        headers: resSess.headers,
+        body: JSON.stringify({})
+      });
+      assert.equal(refundRes.status, 200);
+
+      // Master sí puede crear sub-revendedores
+      const masterSess = await loginRole('master_beta_user', 'MasterBetaPass#2026');
+      assert.equal(masterSess.data.role, 'master');
+      const subOk = await fetch(`${srv.url}/api/reseller/sub-resellers`, {
+        method: 'POST',
+        headers: masterSess.headers,
+        body: JSON.stringify({ name: 'Sub Beta 1' })
+      });
+      assert.equal(subOk.status, 201);
+
+      // Cambiar contraseña revoca token previo inmediatamente
+      const chg = await fetch(`${srv.url}/api/auth/change-password`, {
+        method: 'POST',
+        headers: resSess.headers,
+        body: JSON.stringify({ current_password: 'ResAlfaPass#2026', new_password: 'ResAlfaNew#2026' })
+      });
+      assert.equal(chg.status, 200);
+      const staleDash = await fetch(`${srv.url}/api/reseller/dashboard`, { headers: { Cookie: resSess.cookieHeader } });
+      assert.equal(staleDash.status, 401);
+    });
+
+    await t.test('2. Recarga Manual UNIQUE, doble confirmación >$100 USD y Checkout ChytaPay', async () => {
+      const resSess = await loginRole('res_alfa_user', 'ResAlfaNew#2026');
+      assert.equal(resSess.res.status, 200);
+
+      const req1 = await fetch(`${srv.url}/api/reseller/topup-requests`, {
+        method: 'POST',
+        headers: resSess.headers,
+        body: JSON.stringify({ amount_usd: 150, provider: 'BINANCE', external_receipt_ref: 'TX-HIGH-150' })
+      });
+      assert.equal(req1.status, 201);
+      const requestId = (await req1.json()).request.request_id;
+
+      // Comprobante duplicado rechazado con 409 DUPLICATE_RECEIPT
+      const dupReq = await fetch(`${srv.url}/api/reseller/topup-requests`, {
+        method: 'POST',
+        headers: resSess.headers,
+        body: JSON.stringify({ amount_usd: 20, provider: 'BINANCE', external_receipt_ref: 'TX-HIGH-150' })
+      });
+      assert.equal(dupReq.status, 409);
+
+      // Aprobar >$100 USD exige confirm_high_amount: true
+      const needConfirm = await fetch(`${srv.url}/api/admin/resellers/topup-requests/${requestId}/approve`, {
+        method: 'POST',
+        headers: adminSess.headers,
+        body: JSON.stringify({})
+      });
+      assert.equal(needConfirm.status, 409);
+      assert.equal((await needConfirm.json()).code, 'HIGH_AMOUNT_CONFIRMATION_REQUIRED');
+
+      const approved = await fetch(`${srv.url}/api/admin/resellers/topup-requests/${requestId}/approve`, {
+        method: 'POST',
+        headers: adminSess.headers,
+        body: JSON.stringify({ confirm_high_amount: true })
+      });
+      assert.equal(approved.status, 200);
+      assert.equal(auspexTopups[0].rid, 'res_alfa');
+      assert.equal(auspexTopups[0].body.amount_milles, 150000);
+
+      // Orden ChytaPay + Webhook PAID acredita JCr automáticamente
+      const chyOrder = await fetch(`${srv.url}/api/reseller/topup-chytapay`, {
+        method: 'POST',
+        headers: resSess.headers,
+        body: JSON.stringify({ amount_usd: 25 })
+      });
+      assert.equal(chyOrder.status, 201);
+      const orderJson = await chyOrder.json();
+      assert.equal(orderJson.subscription_id, 'reseller_topup:res_alfa');
+
+      const ts = Math.floor(Date.now() / 1000).toString();
+      const whPayload = JSON.stringify({
+        order_id: orderJson.order_id,
+        subscription_id: orderJson.subscription_id,
+        days: 1,
+        amount_cents: 2500,
+        currency: 'USD',
+        status: 'PAID',
+        event_type: 'PAYMENT.SUCCEEDED'
+      });
+      const whRes = await fetch(`${srv.url}/api/webhooks/chytapay`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-chytapay-timestamp': ts,
+          'x-chytapay-signature': signChytapay(TEST_WEBHOOK_SECRET, ts, whPayload)
+        },
+        body: whPayload
+      });
+      assert.equal(whRes.status, 200);
+      assert.equal(auspexTopups[1].body.amount_milles, 25000);
+    });
+
+    await t.test('3. API Keys v2 (SHA-256 sin secreto en DB) y deprecación controlada de /api/v1/reseller/ssh/*', async () => {
+      const kRes = await fetch(`${srv.url}/api/admin/api-keys-v2`, {
+        method: 'POST',
+        headers: adminSess.headers,
+        body: JSON.stringify({ name: 'Bot v2 Alfa', auspex_reseller_id: 'res_alfa' })
+      });
+      assert.equal(kRes.status, 201);
+      const kJson = await kRes.json();
+      assert.ok(kJson.api_key.startsWith('joif_res2_'));
+
+      // Listado nunca expone el token completo ni el key_hash
+      const listRes = await fetch(`${srv.url}/api/admin/api-keys-v2`, { headers: { Cookie: adminSess.cookieHeader } });
+      const listJson = await listRes.json();
+      assert.equal(listJson.keys[0].api_key, undefined);
+      assert.equal(listJson.keys[0].key_hash, undefined);
+      assert.ok(listJson.keys[0].key_prefix.startsWith('joif_res2_'));
+
+      // joif_res2_* bloqueado en /api/admin/* pero permitido en /api/v2/reseller/*
+      const blockedAdmin = await fetch(`${srv.url}/api/admin/servers`, { headers: { Authorization: `Bearer ${kJson.api_key}` } });
+      assert.equal(blockedAdmin.status, 401);
+
+      const v2Me = await fetch(`${srv.url}/api/v2/reseller/me`, { headers: { Authorization: `Bearer ${kJson.api_key}` } });
+      assert.equal(v2Me.status, 200);
+
+      // Revocar Key v2 bloquea acceso inmediato
+      await fetch(`${srv.url}/api/admin/api-keys-v2/${kJson.key.key_id}/toggle`, { method: 'POST', headers: adminSess.headers });
+      const revokedMe = await fetch(`${srv.url}/api/v2/reseller/me`, { headers: { Authorization: `Bearer ${kJson.api_key}` } });
+      assert.equal(revokedMe.status, 401);
+
+      // Legacy v1 emite cabeceras Deprecation/Sunset y se apaga con legacy_reseller_v1_enabled=false
+      const legKeyRes = await fetch(`${srv.url}/api/admin/api-keys`, { headers: { Cookie: adminSess.cookieHeader } });
+      const legToken = (await legKeyRes.json()).keys[0].key_token;
+      const legList = await fetch(`${srv.url}/api/v1/reseller/ssh/list`, { headers: { Authorization: `Bearer ${legToken}` } });
+      assert.equal(legList.status, 200);
+      assert.equal(legList.headers.get('deprecation'), 'true');
+      assert.ok((legList.headers.get('link') || '').includes('/api/v2/reseller'));
+
+      await fetch(`${srv.url}/api/admin/settings`, {
+        method: 'POST',
+        headers: adminSess.headers,
+        body: JSON.stringify({ settings: { legacy_reseller_v1_enabled: 'false' } })
+      });
+      const disabledLegacy = await fetch(`${srv.url}/api/v1/reseller/ssh/list`, { headers: { Authorization: `Bearer ${legToken}` } });
+      assert.equal(disabledLegacy.status, 410);
+    });
+
+    await t.test('4. UI modular public/reseller-ui.js sin diálogos nativos ni inline JS', () => {
+      const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+      const resUi = fs.readFileSync(path.join(__dirname, 'public', 'reseller-ui.js'), 'utf8');
+      assert.ok(html.includes('<script src="/reseller-ui.js"></script>'));
+      assert.ok(!/\son[a-z]+\s*=/i.test(html));
+      assert.ok(!/\b(alert|confirm|prompt)\s*\(/.test(resUi));
+    });
+  } finally {
+    appBundle.closeResources();
+    await srv.close();
+    await database.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

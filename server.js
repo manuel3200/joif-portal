@@ -3,8 +3,8 @@
 const express = require('express');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { createDatabase, hashAdminPassword, verifyAdminPassword } = require('./db');
-const { checkEdgeHealth, createEdgeAccount, deleteEdgeAccount } = require('./server-client');
+const { createDatabase, hashAdminPassword, verifyAdminPassword, sha256Hex } = require('./db');
+const { checkEdgeHealth, createEdgeAccount, deleteEdgeAccount, validateEdgeApiUrl, resolveAndValidateEdgeUrl } = require('./server-client');
 const { createAuspexClient, AuspexError } = require('./auspex-client');
 const { createCatalogClient, CatalogClientError } = require('./catalog-client');
 const { createAuditLog } = require('./audit-log');
@@ -54,6 +54,7 @@ const SENSITIVE_ADMIN_CONFIG_KEYS = new Set([
   'admin_password',
   'admin_password_hash',
   'jwt_secret',
+  'reseller_delegate_key',
   'admin_tokens_valid_after_ms',
   'telegram_bot_token'
 ]);
@@ -66,7 +67,8 @@ const ALLOWED_ADMIN_SETTINGS_KEYS = new Set([
   'telegram_bot_token',
   'telegram_group_id',
   'telegram_group_link',
-  'telegram_bot_username'
+  'telegram_bot_username',
+  'legacy_reseller_v1_enabled'
 ]);
 
 function safeCompare(a, b) {
@@ -194,7 +196,7 @@ function signAdminToken(payload, secret) {
   return `${data}.${sig}`;
 }
 
-function verifyAdminToken(token, secret, tokensValidAfterMs = 0) {
+function verifyAdminToken(token, secret, tokensValidAfterMs = 0, allowedRoles = ['admin']) {
   if (typeof token !== 'string' || !token) return null;
   if (typeof secret !== 'string' || Buffer.byteLength(secret, 'utf8') < 32) return null;
   const dotIndex = token.indexOf('.');
@@ -212,7 +214,8 @@ function verifyAdminToken(token, secret, tokensValidAfterMs = 0) {
 
   try {
     const payload = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
-    if (!payload || payload.role !== 'admin' || typeof payload.exp !== 'number' || payload.exp <= Date.now()) {
+    const roleSet = Array.isArray(allowedRoles) ? allowedRoles : ['admin'];
+    if (!payload || !roleSet.includes(payload.role) || typeof payload.exp !== 'number' || payload.exp <= Date.now()) {
       return null;
     }
     if (Number.isFinite(tokensValidAfterMs) && tokensValidAfterMs > 0) {
@@ -226,40 +229,110 @@ function verifyAdminToken(token, secret, tokensValidAfterMs = 0) {
   }
 }
 
-function validateEdgeApiUrl(rawUrl, { allowInsecureHttp = false } = {}) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
-    return { valid: false, error: 'api_url es obligatoria.' };
-  }
-  let parsed;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    return { valid: false, error: 'api_url no tiene un formato de URL válido.' };
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return { valid: false, error: 'api_url solo permite esquemas https:// (o http:// en loopback).' };
-  }
-  if (parsed.username || parsed.password) {
-    return { valid: false, error: 'api_url no puede contener credenciales embebidas.' };
-  }
-  const host = normalizeIp(parsed.hostname.replace(/^\[|\]$/g, '')).toLowerCase();
-  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host.startsWith('127.');
-  const isBlockedMetaOrUnspecified =
-    host === '0.0.0.0' ||
-    host === '::' ||
-    host.startsWith('169.254.') ||
-    host.startsWith('fe80:') ||
-    host.startsWith('fc') ||
-    host.startsWith('fd') ||
-    host === 'metadata.google.internal';
+function deriveDelegateAesKey(jwtSecret) {
+  return crypto.createHash('sha256').update(`joif-reseller-delegate:${String(jwtSecret)}`, 'utf8').digest();
+}
 
-  if (isBlockedMetaOrUnspecified) {
-    return { valid: false, error: 'api_url apunta a una dirección interna/metadata prohibida.' };
+function encryptDelegateSecret(plain, jwtSecret) {
+  const key = deriveDelegateAesKey(jwtSecret);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${enc.toString('base64url')}`;
+}
+
+function decryptDelegateSecret(encoded, jwtSecret) {
+  if (typeof encoded !== 'string' || !encoded) return null;
+  const parts = encoded.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const key = deriveDelegateAesKey(jwtSecret);
+    const iv = Buffer.from(parts[0], 'base64url');
+    const tag = Buffer.from(parts[1], 'base64url');
+    const data = Buffer.from(parts[2], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
   }
-  if (parsed.protocol === 'http:' && !isLoopback && !allowInsecureHttp) {
-    return { valid: false, error: 'api_url remota debe usar https:// (http:// solo está permitido en loopback).' };
+}
+
+function calculateSeatPriceMilles({ days = 30, maxConnections = 1, isTrial = false } = {}) {
+  if (isTrial) return 0;
+  const d = Math.max(1, Math.floor(Number(days) || 30));
+  const mc = Math.max(1, Math.floor(Number(maxConnections) || 1));
+  const baseMilles = Math.ceil((d / 30) * 1000);
+  const extraConnMilles = (mc - 1) * 800;
+  return baseMilles + extraConnMilles;
+}
+
+const ADMIN_SESSION_COOKIE = 'joif_admin_session';
+const ADMIN_CSRF_COOKIE = 'joif_csrf';
+const DEFAULT_MAX_IP_BUCKETS = 10000;
+
+function setBoundedMapEntry(map, key, value, maxEntries = DEFAULT_MAX_IP_BUCKETS) {
+  if (map.has(key)) {
+    map.delete(key);
   }
-  return { valid: true, url: parsed.toString().replace(/\/+$/, '') };
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+function parseRequestCookies(req) {
+  const cookies = Object.create(null);
+  const rawCookie = typeof req.headers?.cookie === 'string' ? req.headers.cookie : '';
+  if (!rawCookie) return cookies;
+  for (const part of rawCookie.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(val);
+    } catch {
+      cookies[key] = val;
+    }
+  }
+  return cookies;
+}
+
+function isHttpsOrProdCookieSecure(req, trustProxy) {
+  if (req.secure) return true;
+  if (trustProxy) {
+    const proto = String(req.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    if (proto === 'https') return true;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    const host = String(req.headers?.host || '').split(':')[0].toLowerCase();
+    if (host && host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function issueAdminSessionCookies(req, res, jwtToken, csrfToken, trustProxy, ttlMs = ADMIN_SESSION_TTL_MS) {
+  const maxAgeSec = Math.max(60, Math.floor(ttlMs / 1000));
+  const secureAttr = isHttpsOrProdCookieSecure(req, trustProxy) ? '; Secure' : '';
+  res.setHeader('Set-Cookie', [
+    `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(jwtToken)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; SameSite=Strict${secureAttr}`,
+    `${ADMIN_CSRF_COOKIE}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=${maxAgeSec}; SameSite=Strict${secureAttr}`
+  ]);
+}
+
+function clearAdminSessionCookies(req, res, trustProxy) {
+  const secureAttr = isHttpsOrProdCookieSecure(req, trustProxy) ? '; Secure' : '';
+  res.setHeader('Set-Cookie', [
+    `${ADMIN_SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict${secureAttr}`,
+    `${ADMIN_CSRF_COOKIE}=; Path=/; Max-Age=0; SameSite=Strict${secureAttr}`
+  ]);
 }
 
 /**
@@ -773,7 +846,7 @@ function buildAuspexSyncSummary(auspexOverviewResult, catalogStateData) {
   };
 }
 
-function createRateLimiter({ windowMs, max, getKey, message = 'Demasiadas solicitudes. Intenta nuevamente más tarde.' }) {
+function createRateLimiter({ windowMs, max, getKey, maxEntries = DEFAULT_MAX_IP_BUCKETS, message = 'Demasiadas solicitudes. Intenta nuevamente más tarde.' }) {
   const buckets = new Map();
   const cleanupTimer = setInterval(() => {
     const now = Date.now();
@@ -791,7 +864,7 @@ function createRateLimiter({ windowMs, max, getKey, message = 'Demasiadas solici
       entry = { count: 0, resetAt: now + windowMs };
     }
     entry.count += 1;
-    buckets.set(key, entry);
+    setBoundedMapEntry(buckets, key, entry, maxEntries);
 
     if (entry.count > max) {
       const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
@@ -809,12 +882,14 @@ function createRateLimiter({ windowMs, max, getKey, message = 'Demasiadas solici
     clearInterval(cleanupTimer);
     buckets.clear();
   };
+  middleware.size = () => buckets.size;
 
   return middleware;
 }
 
 class AntibotChallengeCache {
-  constructor() {
+  constructor({ maxEntries = DEFAULT_MAX_IP_BUCKETS } = {}) {
+    this.maxEntries = maxEntries;
     this.challenges = new Map();
     this.failedAttempts = new Map();
     this.cleanupTimer = setInterval(() => {
@@ -852,11 +927,11 @@ class AntibotChallengeCache {
       .update(`${challengeId}:${expiresAt}:${answer}`)
       .digest('hex');
 
-    this.challenges.set(challengeId, {
+    setBoundedMapEntry(this.challenges, challengeId, {
       answer,
       expiresAt,
       used: false
-    });
+    }, this.maxEntries);
 
     return {
       question,
@@ -879,7 +954,7 @@ class AntibotChallengeCache {
     if (item.count >= 5) {
       item.lockedUntil = now + 600000; // 10 minutos de bloqueo
     }
-    this.failedAttempts.set(ip, item);
+    setBoundedMapEntry(this.failedAttempts, ip, item, this.maxEntries);
   }
 
   clearFailures(ip) {
@@ -927,10 +1002,12 @@ class AntibotChallengeCache {
 }
 
 function createApp(options = {}) {
+  const rawRequireCfAccess =
+    options.requireCfAccess !== undefined ? options.requireCfAccess : process.env.REQUIRE_CF_ACCESS;
   const requireCfAccess =
-    options.requireCfAccess !== undefined
-      ? Boolean(options.requireCfAccess)
-      : process.env.REQUIRE_CF_ACCESS === 'true' || process.env.REQUIRE_CF_ACCESS === '1';
+    rawRequireCfAccess !== undefined && String(rawRequireCfAccess).trim() !== ''
+      ? rawRequireCfAccess === true || rawRequireCfAccess === 'true' || rawRequireCfAccess === '1'
+      : process.env.NODE_ENV === 'production';
 
   const cfAccessVerifier =
     options.cfAccessVerifier ||
@@ -996,12 +1073,15 @@ function createApp(options = {}) {
   app.disable('x-powered-by');
   app.set('trust proxy', false);
 
-  // Headers defensivos mínimos contra clickjacking y MIME sniffing
+  // Headers defensivos estrictos contra XSS, clickjacking y MIME sniffing
   app.use((req, res, next) => {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    );
     next();
   });
 
@@ -1018,6 +1098,7 @@ function createApp(options = {}) {
 
   const getAuditActor = (req) => {
     if (req.cfAccess?.email) return `cf:${req.cfAccess.email}`;
+    if (req.auth && req.auth.role !== 'admin') return `${req.auth.role}:${req.auth.username || req.auth.auspex_reseller_id}`;
     if (req.admin?.auth === 'password') return 'admin:password';
     return 'admin:jwt';
   };
@@ -1091,7 +1172,7 @@ function createApp(options = {}) {
     if (attempt.count >= 5) {
       attempt.lockedUntil = now + 900000; // 15 minutos de bloqueo tras 5 fallos
     }
-    adminLoginAttempts.set(clientIp, attempt);
+    setBoundedMapEntry(adminLoginAttempts, clientIp, attempt, DEFAULT_MAX_IP_BUCKETS);
   };
 
   const clearAdminAuthFailures = (clientIp) => {
@@ -1125,6 +1206,32 @@ function createApp(options = {}) {
     );
     cachedJwtSecret = generated;
     return cachedJwtSecret;
+  };
+
+  let cachedDelegateEncKey = null;
+  const getDelegateEncSecret = async () => {
+    if (typeof options.jwtSecret === 'string' && Buffer.byteLength(options.jwtSecret, 'utf8') >= 32) {
+      return options.jwtSecret;
+    }
+    if (typeof process.env.JWT_SECRET === 'string' && Buffer.byteLength(process.env.JWT_SECRET, 'utf8') >= 32) {
+      return process.env.JWT_SECRET;
+    }
+    if (cachedDelegateEncKey && Buffer.byteLength(cachedDelegateEncKey, 'utf8') >= 32) {
+      return cachedDelegateEncKey;
+    }
+    const row = await database.query("SELECT value FROM admin_config WHERE key = 'reseller_delegate_key'");
+    if (row.rowCount > 0 && Buffer.byteLength(row.rows[0].value || '', 'utf8') >= 32) {
+      cachedDelegateEncKey = row.rows[0].value;
+      return cachedDelegateEncKey;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    await database.query(
+      `INSERT INTO admin_config (key, value) VALUES ('reseller_delegate_key', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [generated]
+    );
+    cachedDelegateEncKey = generated;
+    return cachedDelegateEncKey;
   };
 
   // Watermark de revocación de JWT admin (invalida todos los tokens emitidos antes de un cambio de contraseña)
@@ -1174,7 +1281,7 @@ function createApp(options = {}) {
 
     const envPassword = options.adminPassword || process.env.ADMIN_PASSWORD;
     if (typeof envPassword === 'string' && envPassword.length >= 8) {
-      const hashed = hashAdminPassword(envPassword);
+      const hashed = await hashAdminPassword(envPassword);
       await database.query(
         `INSERT INTO admin_config (key, value) VALUES ('admin_password_hash', ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
@@ -1205,51 +1312,139 @@ function createApp(options = {}) {
     return true;
   };
 
-  // Middleware de Admin ESTRICTO: solo acepta JWT firmado de admin o x-admin-password (scrypt).
-  // Si CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD están configurados, valida además Cf-Access-Jwt-Assertion.
-  // JAMÁS acepta api_keys de Reseller (joif_live_*, bc_live_* o x-api-key).
+  // Middleware RBAC unificado: valida sesión JWT (admin | master | reseller) desde Cookie HttpOnly (+ CSRF) o Bearer
+  const requireSession = (allowedRoles = ['admin', 'master', 'reseller']) => async (req, res, next) => {
+    try {
+      if (typeof req.headers['x-admin-password'] === 'string' && req.headers['x-admin-password'].trim() !== '') {
+        return res.status(401).json({
+          error: 'Autenticación por header x-admin-password deshabilitada fuera de /api/admin/login.',
+          code: 'ADMIN_HEADER_PASSWORD_DISABLED'
+        });
+      }
+
+      const authHeader = typeof req.headers['authorization'] === 'string' ? req.headers['authorization'] : '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const cookies = parseRequestCookies(req);
+      const cookieToken = typeof cookies[ADMIN_SESSION_COOKIE] === 'string' ? cookies[ADMIN_SESSION_COOKIE] : '';
+      const token = bearerToken || cookieToken;
+      const usedCookieAuth = !bearerToken && Boolean(cookieToken);
+
+      if (!token) {
+        return res.status(401).json({ error: 'Acceso no autorizado. Inicia sesión.' });
+      }
+      if (
+        token.startsWith('joif_live_') ||
+        token.startsWith('bc_live_') ||
+        token.startsWith('joif_res2_') ||
+        token.startsWith('joif_res_')
+      ) {
+        return res.status(401).json({ error: 'Acceso no autorizado. Usa una sesión web válida.' });
+      }
+
+      const jwtSecret = await getJwtSecret();
+      const validAfterMs = await getTokensValidAfterMs();
+      const decoded = verifyAdminToken(token, jwtSecret, 0, allowedRoles);
+      if (!decoded) {
+        return res.status(401).json({ error: 'Sesión inválida o expirada.' });
+      }
+
+      if (decoded.role === 'admin') {
+        if (!(await enforceCfAccess(req, res))) return;
+        if (validAfterMs > 0 && (typeof decoded.iat !== 'number' || decoded.iat < validAfterMs)) {
+          return res.status(401).json({ error: 'Sesión administrativa revocada.' });
+        }
+        req.admin = { ...decoded, auth: usedCookieAuth ? 'cookie' : 'bearer' };
+        req.auth = { role: 'admin', username: 'admin', reseller_id: null, auspex_reseller_id: null, auth: req.admin.auth, exp: decoded.exp };
+      } else {
+        const accRes = await database.query(
+          'SELECT id, username, display_name, role, auspex_reseller_id, parent_reseller_id, tokens_valid_after_ms, is_active FROM reseller_accounts WHERE id = ? LIMIT 1',
+          [decoded.account_id]
+        );
+        const acc = accRes.rows[0];
+        if (!acc || Number(acc.is_active) !== 1 || !allowedRoles.includes(acc.role)) {
+          return res.status(401).json({ error: 'Cuenta de revendedor desactivada o sin permisos.' });
+        }
+        const acctValidAfter = Number(acc.tokens_valid_after_ms) || 0;
+        if (acctValidAfter > 0 && (typeof decoded.iat !== 'number' || decoded.iat < acctValidAfter)) {
+          return res.status(401).json({ error: 'Sesión de revendedor revocada.' });
+        }
+        req.auth = {
+          role: acc.role,
+          account_id: acc.id,
+          username: acc.username,
+          display_name: acc.display_name,
+          reseller_id: acc.auspex_reseller_id,
+          auspex_reseller_id: acc.auspex_reseller_id,
+          parent_reseller_id: acc.parent_reseller_id || null,
+          auth: usedCookieAuth ? 'cookie' : 'bearer',
+          exp: decoded.exp
+        };
+      }
+
+      if (usedCookieAuth && !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())) {
+        const csrfCookie = typeof cookies[ADMIN_CSRF_COOKIE] === 'string' ? cookies[ADMIN_CSRF_COOKIE] : '';
+        const csrfHeader = typeof req.headers['x-csrf-token'] === 'string' ? req.headers['x-csrf-token'].trim() : '';
+        if (!csrfCookie || !csrfHeader || !safeCompare(csrfHeader, csrfCookie)) {
+          return res.status(403).json({
+            error: 'Token CSRF faltante o inválido.',
+            code: 'CSRF_INVALID'
+          });
+        }
+      }
+      return next();
+    } catch (err) {
+      return sendSafeServerError(res, 'REQUIRE_SESSION', err);
+    }
+  };
+
+  // Middleware de Admin ESTRICTO: solo acepta sesión JWT vía cookie HttpOnly (+ X-CSRF-Token en mutaciones)
+  // o Bearer JWT firmado explícito (prohibido x-admin-password fuera de /api/admin/login).
+  // JAMÁS acepta api_keys de Reseller (joif_live_*, bc_live_*, joif_res2_* o x-api-key).
   const requireAdmin = async (req, res, next) => {
     try {
       if (!(await enforceCfAccess(req, res))) return;
 
+      if (typeof req.headers['x-admin-password'] === 'string' && req.headers['x-admin-password'].trim() !== '') {
+        return res.status(401).json({
+          error: 'Autenticación por header x-admin-password deshabilitada fuera de /api/admin/login.',
+          code: 'ADMIN_HEADER_PASSWORD_DISABLED'
+        });
+      }
+
       const authHeader = typeof req.headers['authorization'] === 'string' ? req.headers['authorization'] : '';
-      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      const adminPassHeader = typeof req.headers['x-admin-password'] === 'string' ? req.headers['x-admin-password'] : '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const cookies = parseRequestCookies(req);
+      const cookieToken = typeof cookies[ADMIN_SESSION_COOKIE] === 'string' ? cookies[ADMIN_SESSION_COOKIE] : '';
+      const token = bearerToken || cookieToken;
+      const usedCookieAuth = !bearerToken && Boolean(cookieToken);
 
       if (token) {
-        if (token.startsWith('joif_live_') || token.startsWith('bc_live_')) {
+        if (
+          token.startsWith('joif_live_') ||
+          token.startsWith('bc_live_') ||
+          token.startsWith('joif_res2_') ||
+          token.startsWith('joif_res_')
+        ) {
           return res.status(401).json({ error: 'Acceso no autorizado. Un token de Reseller no tiene permisos de administrador.' });
         }
         const jwtSecret = await getJwtSecret();
         const validAfterMs = await getTokensValidAfterMs();
         const decoded = verifyAdminToken(token, jwtSecret, validAfterMs);
         if (decoded && decoded.role === 'admin') {
-          req.admin = decoded;
+          if (usedCookieAuth && !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())) {
+            const csrfCookie = typeof cookies[ADMIN_CSRF_COOKIE] === 'string' ? cookies[ADMIN_CSRF_COOKIE] : '';
+            const csrfHeader = typeof req.headers['x-csrf-token'] === 'string' ? req.headers['x-csrf-token'].trim() : '';
+            if (!csrfCookie || !csrfHeader || !safeCompare(csrfHeader, csrfCookie)) {
+              return res.status(403).json({
+                error: 'Token CSRF faltante o inválido.',
+                code: 'CSRF_INVALID'
+              });
+            }
+          }
+          req.admin = { ...decoded, auth: usedCookieAuth ? 'cookie' : 'bearer' };
+          req.auth = { role: 'admin', username: 'admin', reseller_id: null, auspex_reseller_id: null, auth: req.admin.auth, exp: decoded.exp };
           return next();
         }
-      }
-
-      if (adminPassHeader) {
-        const clientIp = getClientIp(req);
-        const lockSec = getAdminAuthLockSeconds(clientIp);
-        if (lockSec > 0) {
-          const waitMinutes = Math.ceil(lockSec / 60);
-          res.setHeader('Retry-After', String(lockSec));
-          return res.status(429).json({
-            error: `Demasiados intentos fallidos. Intenta nuevamente en ${waitMinutes} minutos.`,
-            code: 'LOGIN_LOCKED'
-          });
-        }
-        const storedHash = await getAdminPasswordHash();
-        if (!storedHash) {
-          return res.status(503).json({ error: 'Administrador no configurado.' });
-        }
-        if (verifyAdminPassword(adminPassHeader, storedHash)) {
-          clearAdminAuthFailures(clientIp);
-          req.admin = { role: 'admin', auth: 'password' };
-          return next();
-        }
-        recordAdminAuthFailure(clientIp);
       }
 
       return res.status(401).json({ error: 'Acceso no autorizado. Se requiere autenticación de administrador.' });
@@ -1258,9 +1453,22 @@ function createApp(options = {}) {
     }
   };
 
-  // Middleware para autenticar llamadas de Reseller con Token JOIF (joif_live_...)
+  // Middleware para autenticar llamadas de Reseller con Token JOIF v1 legacy (joif_live_...)
   const requireResellerAuth = async (req, res, next) => {
     try {
+      res.setHeader('Deprecation', 'true');
+      res.setHeader('Sunset', 'Wed, 31 Dec 2026 23:59:59 GMT');
+      res.setHeader('Link', '</api/v2/reseller>; rel="successor-version"');
+
+      const legacyCfg = await database.query("SELECT value FROM admin_config WHERE key = 'legacy_reseller_v1_enabled'");
+      if (legacyCfg.rows[0]?.value === 'false') {
+        return res.status(410).json({
+          ok: false,
+          error: 'La API legacy /api/v1/reseller/ssh/* fue desactivada. Migra a /api/v2/reseller/* con API Key v2.',
+          code: 'LEGACY_API_DEPRECATED'
+        });
+      }
+
       const enabledRes = await database.query("SELECT value FROM admin_config WHERE key = 'reseller_api_enabled'");
       const isEnabled = enabledRes.rows[0]?.value !== 'false';
       if (!isEnabled) {
@@ -1288,6 +1496,38 @@ function createApp(options = {}) {
       return next();
     } catch (err) {
       return sendSafeServerError(res, 'REQUIRE_RESELLER', err);
+    }
+  };
+
+  // Middleware para API Keys v2 (SHA-256 en DB, prefijo joif_res2_...)
+  const requireResellerAuthV2 = async (req, res, next) => {
+    try {
+      const enabledRes = await database.query("SELECT value FROM admin_config WHERE key = 'reseller_api_enabled'");
+      if (enabledRes.rows[0]?.value === 'false') {
+        return res.status(403).json({ ok: false, error: 'La API Reseller está desactivada actualmente.' });
+      }
+      const authHeader = typeof req.headers['authorization'] === 'string' ? req.headers['authorization'] : '';
+      let token = '';
+      if (authHeader.startsWith('Bearer ')) token = authHeader.slice(7).trim();
+      else if (req.headers['x-api-key']) token = String(req.headers['x-api-key']).trim();
+
+      if (!token || !token.startsWith('joif_res2_')) {
+        return res.status(401).json({ ok: false, error: 'API Key v2 (joif_res2_...) requerida.', code: 'API_KEY_V2_REQUIRED' });
+      }
+      const keyHash = sha256Hex(token);
+      const rowRes = await database.query(
+        'SELECT key_id, name, auspex_reseller_id, role, key_prefix, daily_limit, is_active, revoked_at_ms FROM reseller_api_keys_v2 WHERE key_hash = ? LIMIT 1',
+        [keyHash]
+      );
+      const keyRow = rowRes.rows[0];
+      if (!keyRow || Number(keyRow.is_active) !== 1 || keyRow.revoked_at_ms) {
+        return res.status(401).json({ ok: false, error: 'API Key v2 inválida o revocada.', code: 'API_KEY_V2_INVALID' });
+      }
+      await database.query('UPDATE reseller_api_keys_v2 SET last_used_at_ms = ? WHERE key_id = ?', [Date.now(), keyRow.key_id]);
+      req.resellerKeyV2 = keyRow;
+      return next();
+    } catch (err) {
+      return sendSafeServerError(res, 'REQUIRE_RESELLER_V2', err);
     }
   };
 
@@ -1436,7 +1676,7 @@ function createApp(options = {}) {
       setHeaders: (res, filePath) => {
         if (filePath.endsWith('.html')) {
           res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
-        } else if (path.basename(filePath) === 'catalog-ui.js') {
+        } else if (filePath.endsWith('.js') || filePath.endsWith('.css')) {
           res.setHeader('Cache-Control', 'no-cache');
         } else {
           res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
@@ -1714,15 +1954,26 @@ function createApp(options = {}) {
   // ==========================================
   // WEBHOOKS VERIFICADOS (CHYTAPAY)
   // ==========================================
+  const isChytapayFlagOn = () => (
+    options.chytapayEnabled !== undefined
+      ? Boolean(options.chytapayEnabled)
+      : process.env.CHYTAPAY_ENABLED === 'true' || process.env.CHYTAPAY_ENABLED === '1'
+  );
+  const getChytapayWebhookSecret = () => options.chytapayWebhookSecret ?? process.env.CHYTAPAY_WEBHOOK_SECRET ?? '';
+  const isChytapayEnabled = () => isChytapayFlagOn() && Boolean(getChytapayWebhookSecret());
 
   app.post('/api/webhooks/chytapay', webhookLimiter, async (req, res) => {
+    const clientIp = getClientIp(req);
     try {
-      const webhookSecret = options.chytapayWebhookSecret ?? process.env.CHYTAPAY_WEBHOOK_SECRET ?? '';
-      if (!webhookSecret) {
+      const chytapayEnabled = isChytapayFlagOn();
+      const webhookSecret = getChytapayWebhookSecret();
+      if (!chytapayEnabled || !webhookSecret) {
         return res.status(503).json({
           ok: false,
-          error: 'Webhook ChytaPay no configurado.',
-          code: 'WEBHOOK_NOT_CONFIGURED'
+          error: !chytapayEnabled
+            ? 'Webhook ChytaPay deshabilitado por configuración.'
+            : 'Webhook ChytaPay no configurado.',
+          code: !chytapayEnabled ? 'WEBHOOK_DISABLED' : 'WEBHOOK_NOT_CONFIGURED'
         });
       }
 
@@ -1754,6 +2005,13 @@ function createApp(options = {}) {
 
       const providedSig = String(signatureHeader).trim().replace(/^sha256=/i, '').toLowerCase();
       if (!safeCompare(providedSig, expectedSig)) {
+        auditLog.record({
+          actor: 'webhook:chytapay',
+          ip: clientIp,
+          action: 'CHYTAPAY_INVALID_SIGNATURE',
+          result: 'DENIED',
+          summary: 'Firma HMAC de webhook ChytaPay rechazada'
+        });
         return res.status(401).json({
           ok: false,
           error: 'Firma HMAC de webhook inválida.',
@@ -1773,22 +2031,179 @@ function createApp(options = {}) {
       }
 
       const cleanOrderId = orderId.trim();
-      const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex');
+      const rawStatus = String(payload.status || '').trim().toUpperCase();
+      const rawEvent = String(payload.event_type ?? payload.type ?? '').trim().toUpperCase();
+      const PENDING_STATUSES = new Set(['PENDING', 'WAITING', 'CREATED', 'OPEN', 'PROCESSING']);
+      const NEGATIVE_STATUSES = new Set(['FAILED', 'CANCELLED', 'CANCELED', 'EXPIRED', 'REFUNDED', 'CHARGEBACK', 'DISPUTED', 'REJECTED']);
+      const PAID_STATUSES = new Set(['PAID', 'PAYMENT_PAID', 'APPROVED', 'COMPLETED', 'CONFIRMED', 'SETTLED']);
 
-      // Idempotencia atómica (permite reintento solo si el intento previo quedó en FAILED_RETRYABLE)
+      if (NEGATIVE_STATUSES.has(rawStatus) || NEGATIVE_STATUSES.has(rawEvent)) {
+        const tag = NEGATIVE_STATUSES.has(rawStatus) ? rawStatus : rawEvent;
+        auditLog.record({
+          actor: 'webhook:chytapay',
+          ip: clientIp,
+          action: 'CHYTAPAY_NON_PAID_EVENT',
+          resource_id: cleanOrderId,
+          result: 'DENIED',
+          summary: `Evento ChytaPay ${tag} rechazado para orden ${cleanOrderId}`
+        });
+        if (tag === 'REFUNDED' || tag === 'CHARGEBACK' || tag === 'DISPUTED') {
+          auditLog.sendTelegramForensicAlert(
+            `🚨 Alerta ChytaPay (${tag})\nOrden: ${cleanOrderId}\nIP: ${clientIp}`
+          ).catch(() => {});
+        }
+        return res.status(200).json({
+          ok: true,
+          ignored: true,
+          reason: 'PAYMENT_NOT_APPROVED',
+          status: tag
+        });
+      }
+
+      if (PENDING_STATUSES.has(rawStatus) || PENDING_STATUSES.has(rawEvent)) {
+        return res.status(200).json({
+          ok: true,
+          ignored: true,
+          reason: 'PAYMENT_PENDING'
+        });
+      }
+
+      const statusApproved = PAID_STATUSES.has(rawStatus);
+      const eventApproved = !rawEvent || PAID_STATUSES.has(rawEvent) || rawEvent === 'PAYMENT.SUCCEEDED';
+      if (!statusApproved || !eventApproved) {
+        auditLog.record({
+          actor: 'webhook:chytapay',
+          ip: clientIp,
+          action: 'CHYTAPAY_UNAPPROVED_STATUS',
+          resource_id: cleanOrderId,
+          result: 'DENIED',
+          summary: `Webhook ChytaPay sin estado PAID válido (status=${rawStatus || 'empty'}, event=${rawEvent || 'empty'})`
+        });
+        return res.status(400).json({
+          ok: false,
+          error: 'El webhook solo procesa pagos en estado PAID.',
+          code: 'PAYMENT_STATUS_INVALID'
+        });
+      }
+
+      if (payload.days === undefined || payload.days === null || payload.days === '') {
+        return res.status(400).json({
+          ok: false,
+          error: 'El payload debe especificar days explícitamente (entero 1..3650).',
+          code: 'FIELD_INVALID',
+          fields: { days: 'Requerido (entero entre 1 y 3650)' }
+        });
+      }
+      const rawDays = Number(payload.days);
+      if (!Number.isInteger(rawDays) || rawDays < 1 || rawDays > 3650) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Cantidad de días inválida en webhook ChytaPay.',
+          code: 'FIELD_INVALID',
+          fields: { days: 'Debe ser un entero entre 1 y 3650' }
+        });
+      }
+      const days = rawDays;
+
+      const subId = payload.subscription_id || payload.sub_id || '';
+      if (!subId || !AUSPEX_ENTITY_ID_RE.test(String(subId))) {
+        return res.status(400).json({
+          ok: false,
+          error: 'El payload debe incluir un subscription_id válido.',
+          code: 'FIELD_INVALID',
+          fields: { subscription_id: 'Requerido' }
+        });
+      }
+
+      // Validar monto y moneda contra la orden esperada en payment_orders (o lookup inyectado)
+      let expectedOrder = null;
+      if (typeof options.lookupChytapayOrder === 'function') {
+        expectedOrder = await options.lookupChytapayOrder(cleanOrderId);
+      } else {
+        const orderRow = await database.query(
+          'SELECT order_id, subscription_id, days, expected_amount_cents, currency, status FROM payment_orders WHERE order_id = ? LIMIT 1',
+          [cleanOrderId]
+        );
+        expectedOrder = orderRow.rows[0] || null;
+      }
+
+      if (!expectedOrder) {
+        auditLog.record({
+          actor: 'webhook:chytapay',
+          ip: clientIp,
+          action: 'CHYTAPAY_ORDER_NOT_FOUND',
+          resource_id: cleanOrderId,
+          result: 'DENIED',
+          summary: `Orden ChytaPay inexistente: ${cleanOrderId}`
+        });
+        return res.status(422).json({
+          ok: false,
+          error: 'Orden de pago no encontrada para conciliación.',
+          code: 'ORDER_NOT_FOUND',
+          order_id: cleanOrderId
+        });
+      }
+
+      const receivedCents = Number.isInteger(payload.amount_cents)
+        ? payload.amount_cents
+        : Math.round(Number(payload.amount) * 100);
+      const receivedCurrency = String(payload.currency || '').trim().toUpperCase();
+      const expectedCurrency = String(expectedOrder.currency || '').trim().toUpperCase();
+      const expectedCents = Number(expectedOrder.expected_amount_cents);
+
+      if (
+        !Number.isFinite(receivedCents) ||
+        receivedCents <= 0 ||
+        !Number.isFinite(expectedCents) ||
+        receivedCents < expectedCents ||
+        !receivedCurrency ||
+        receivedCurrency !== expectedCurrency ||
+        String(subId) !== String(expectedOrder.subscription_id) ||
+        days !== Number(expectedOrder.days)
+      ) {
+        auditLog.record({
+          actor: 'webhook:chytapay',
+          ip: clientIp,
+          action: 'CHYTAPAY_ORDER_MISMATCH',
+          resource_id: cleanOrderId,
+          result: 'DENIED',
+          summary: `Discrepancia en orden ${cleanOrderId}: recibido=${receivedCents} ${receivedCurrency || '?'} (${days}d), esperado=${expectedCents} ${expectedCurrency} (${expectedOrder.days}d)`
+        });
+        auditLog.sendTelegramForensicAlert(
+          `⚠️ Posible manipulación en webhook ChytaPay\nOrden: ${cleanOrderId}\nRecibido: ${receivedCents} ${receivedCurrency} (${days}d)\nEsperado: ${expectedCents} ${expectedCurrency} (${expectedOrder.days}d)`
+        ).catch(() => {});
+        return res.status(422).json({
+          ok: false,
+          error: 'Monto, moneda, suscripción o días no coinciden con la orden esperada.',
+          code: 'ORDER_MISMATCH',
+          order_id: cleanOrderId
+        });
+      }
+
+      const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex');
+      const nowMs = Date.now();
+      const staleProcessingThresholdMs = nowMs - 120000;
+
+      // Idempotencia atómica (reintenta FAILED_RETRYABLE o PROCESSING huérfano > 120s)
       const insertRes = await database.query(
-        `INSERT OR IGNORE INTO webhook_events (provider, event_id, status, payload_hash)
-         VALUES ('chytapay', ?, 'PROCESSING', ?)`,
-        [cleanOrderId, payloadHash]
+        `INSERT OR IGNORE INTO webhook_events (provider, event_id, status, payload_hash, updated_at_ms)
+         VALUES ('chytapay', ?, 'PROCESSING', ?, ?)`,
+        [cleanOrderId, payloadHash, nowMs]
       );
 
       if (insertRes.changes === 0) {
         const existingRes = await database.query(
-          "SELECT status FROM webhook_events WHERE provider = 'chytapay' AND event_id = ? LIMIT 1",
+          "SELECT status, updated_at_ms FROM webhook_events WHERE provider = 'chytapay' AND event_id = ? LIMIT 1",
           [cleanOrderId]
         );
-        const existingStatus = existingRes.rows[0]?.status;
-        if (existingStatus !== 'FAILED_RETRYABLE') {
+        const existingRow = existingRes.rows[0];
+        const existingStatus = existingRow?.status;
+        const existingUpdatedMs = Number(existingRow?.updated_at_ms) || 0;
+        const canReclaim =
+          existingStatus === 'FAILED_RETRYABLE' ||
+          (existingStatus === 'PROCESSING' && existingUpdatedMs <= staleProcessingThresholdMs);
+
+        if (!canReclaim) {
           return res.status(200).json({
             ok: true,
             ignored: true,
@@ -1797,9 +2212,10 @@ function createApp(options = {}) {
         }
         const reclaimRes = await database.query(
           `UPDATE webhook_events
-           SET status = 'PROCESSING', payload_hash = ?
-           WHERE provider = 'chytapay' AND event_id = ? AND status = 'FAILED_RETRYABLE'`,
-          [payloadHash, cleanOrderId]
+           SET status = 'PROCESSING', payload_hash = ?, updated_at_ms = ?
+           WHERE provider = 'chytapay' AND event_id = ?
+             AND (status = 'FAILED_RETRYABLE' OR (status = 'PROCESSING' AND COALESCE(updated_at_ms, 0) <= ?))`,
+          [payloadHash, nowMs, cleanOrderId, staleProcessingThresholdMs]
         );
         if (reclaimRes.changes !== 1) {
           return res.status(200).json({
@@ -1810,27 +2226,10 @@ function createApp(options = {}) {
         }
       }
 
-      const subId = payload.subscription_id || payload.sub_id || '';
-      const rawDays = payload.days !== undefined ? Number(payload.days) : 30;
-      const days = Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 3650 ? rawDays : 30;
-
-      if (!subId || !AUSPEX_ENTITY_ID_RE.test(String(subId))) {
-        await database.query(
-          "UPDATE webhook_events SET status = 'INVALID_SUBSCRIPTION' WHERE provider = 'chytapay' AND event_id = ?",
-          [cleanOrderId]
-        );
-        return res.status(400).json({
-          ok: false,
-          error: 'El payload debe incluir un subscription_id válido.',
-          code: 'FIELD_INVALID',
-          fields: { subscription_id: 'Requerido' }
-        });
-      }
-
       if (!auspexClient.isConfigured()) {
         await database.query(
-          "UPDATE webhook_events SET status = 'FAILED_RETRYABLE' WHERE provider = 'chytapay' AND event_id = ?",
-          [cleanOrderId]
+          "UPDATE webhook_events SET status = 'FAILED_RETRYABLE', updated_at_ms = ? WHERE provider = 'chytapay' AND event_id = ?",
+          [Date.now(), cleanOrderId]
         );
         return res.status(503).json({
           ok: false,
@@ -1841,16 +2240,40 @@ function createApp(options = {}) {
       }
 
       try {
-        const auspexRes = await auspexClient.renewSubscription(String(subId), {
-          days,
-          order_id: cleanOrderId,
-          idempotency_key: cleanOrderId
-        });
+        const subIdStr = String(subId);
+        const isResellerTopup = subIdStr.startsWith('reseller_topup:');
+        const auspexRes = isResellerTopup
+          ? await auspexClient.topupReseller(subIdStr.slice('reseller_topup:'.length), {
+              amount_usd_cents: receivedCents,
+              amount_milles: Math.max(1000, Math.round(receivedCents * 10)),
+              provider: 'CHYTAPAY',
+              external_receipt_ref: cleanOrderId,
+              approved_by: 'chytapay',
+              idempotency_key: cleanOrderId
+            })
+          : await auspexClient.renewSubscription(subIdStr, {
+              days,
+              order_id: cleanOrderId,
+              idempotency_key: cleanOrderId
+            });
         if (auspexRes.ok) {
           await database.query(
-            "UPDATE webhook_events SET status = 'PROCESSED' WHERE provider = 'chytapay' AND event_id = ?",
+            "UPDATE webhook_events SET status = 'PROCESSED', updated_at_ms = ? WHERE provider = 'chytapay' AND event_id = ?",
+            [Date.now(), cleanOrderId]
+          );
+          await database.query(
+            "UPDATE payment_orders SET status = 'PAID' WHERE order_id = ?",
             [cleanOrderId]
           );
+          auditLog.record({
+            actor: 'webhook:chytapay',
+            ip: clientIp,
+            action: isResellerTopup ? 'CHYTAPAY_RESELLER_TOPUP_PROCESSED' : 'CHYTAPAY_RENEWAL_PROCESSED',
+            resource_id: subIdStr,
+            summary: isResellerTopup
+              ? `Orden ${cleanOrderId} acreditó saldo JCr a ${subIdStr} (${receivedCurrency} ${receivedCents / 100})`
+              : `Orden ${cleanOrderId} renovó ${days}d (${receivedCurrency} ${receivedCents / 100})`
+          });
           return res.status(200).json({
             ok: true,
             processed: true,
@@ -1860,9 +2283,17 @@ function createApp(options = {}) {
         }
         const retryable = auspexRes.status >= 500 || auspexRes.status === 429;
         await database.query(
-          "UPDATE webhook_events SET status = ? WHERE provider = 'chytapay' AND event_id = ?",
-          [retryable ? 'FAILED_RETRYABLE' : 'REJECTED_UPSTREAM', cleanOrderId]
+          "UPDATE webhook_events SET status = ?, updated_at_ms = ? WHERE provider = 'chytapay' AND event_id = ?",
+          [retryable ? 'FAILED_RETRYABLE' : 'REJECTED_UPSTREAM', Date.now(), cleanOrderId]
         );
+        auditLog.record({
+          actor: 'webhook:chytapay',
+          ip: clientIp,
+          action: 'CHYTAPAY_RENEWAL_FAILED',
+          resource_id: String(subId),
+          result: 'ERROR',
+          summary: `Error upstream Auspex (HTTP ${auspexRes.status}) para orden ${cleanOrderId}`
+        });
         return res.status(retryable ? 503 : 422).json({
           ok: false,
           processed: false,
@@ -1873,8 +2304,8 @@ function createApp(options = {}) {
       } catch (auspexErr) {
         console.error('[CHYTAPAY_WEBHOOK] Fallo reenviando a Auspex (retryable):', auspexErr.message);
         await database.query(
-          "UPDATE webhook_events SET status = 'FAILED_RETRYABLE' WHERE provider = 'chytapay' AND event_id = ?",
-          [cleanOrderId]
+          "UPDATE webhook_events SET status = 'FAILED_RETRYABLE', updated_at_ms = ? WHERE provider = 'chytapay' AND event_id = ?",
+          [Date.now(), cleanOrderId]
         );
         return res.status(503).json({
           ok: false,
@@ -1918,29 +2349,78 @@ function createApp(options = {}) {
       }
 
       const { password } = req.body || {};
-      if (verifyAdminPassword(password, storedHash)) {
+      if (await verifyAdminPassword(password, storedHash)) {
         clearAdminAuthFailures(clientIp);
         const jwtSecret = await getJwtSecret();
         const validAfterMs = await getTokensValidAfterMs();
         const now = Math.max(Date.now(), validAfterMs);
         const expiresAt = now + ADMIN_SESSION_TTL_MS;
         const token = signAdminToken({ role: 'admin', iat: now, exp: expiresAt }, jwtSecret);
+        const csrfToken = crypto.randomBytes(24).toString('hex');
+        issueAdminSessionCookies(req, res, token, csrfToken, trustProxy, ADMIN_SESSION_TTL_MS);
+        auditLog.record({
+          actor: req.cfAccess?.email ? `cf:${req.cfAccess.email}` : 'admin:login',
+          ip: clientIp,
+          action: 'ADMIN_LOGIN',
+          summary: 'Inicio de sesión admin exitoso (cookie HttpOnly)'
+        });
         return res.json({
           success: true,
-          token,
+          csrf_token: csrfToken,
           expires_at: expiresAt,
           expires_in_seconds: Math.floor(ADMIN_SESSION_TTL_MS / 1000)
         });
       }
 
       recordAdminAuthFailure(clientIp);
+      auditLog.record({
+        actor: 'admin:login',
+        ip: clientIp,
+        action: 'ADMIN_LOGIN_FAILED',
+        result: 'DENIED',
+        summary: 'Intento fallido de inicio de sesión admin'
+      });
       return res.status(401).json({ error: 'Contraseña de administrador incorrecta.' });
     } catch (err) {
       return sendSafeServerError(res, 'ADMIN_LOGIN', err);
     }
   });
 
-  // Renovación limpia de sesión JWT admin (8h frescas)
+  // Consulta de sesión administrativa actual vía cookie HttpOnly (sin localStorage)
+  app.get('/api/admin/session', requireAdmin, (req, res) => {
+    const cookies = parseRequestCookies(req);
+    let csrfToken = typeof cookies[ADMIN_CSRF_COOKIE] === 'string' ? cookies[ADMIN_CSRF_COOKIE] : '';
+    if (!csrfToken && req.admin?.auth === 'cookie') {
+      csrfToken = crypto.randomBytes(24).toString('hex');
+      const secureAttr = isHttpsOrProdCookieSecure(req, trustProxy) ? '; Secure' : '';
+      const maxAgeSec = Math.max(60, Math.floor((req.admin.exp - Date.now()) / 1000));
+      res.setHeader(
+        'Set-Cookie',
+        `${ADMIN_CSRF_COOKIE}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=${maxAgeSec}; SameSite=Strict${secureAttr}`
+      );
+    }
+    return res.json({
+      authenticated: true,
+      role: req.admin?.role || 'admin',
+      csrf_token: csrfToken || null,
+      expires_at: req.admin?.exp || null,
+      cf_access: req.cfAccess || null
+    });
+  });
+
+  // Cierre de sesión admin limpiando cookie HttpOnly y cookie CSRF
+  app.post('/api/admin/logout', requireAdmin, (req, res) => {
+    clearAdminSessionCookies(req, res, trustProxy);
+    auditLog.record({
+      actor: getAuditActor(req),
+      ip: getClientIp(req),
+      action: 'ADMIN_LOGOUT',
+      summary: 'Cierre de sesión administrativo'
+    });
+    return res.json({ success: true });
+  });
+
+  // Renovación limpia de sesión JWT admin (8h frescas en cookie HttpOnly + CSRF)
   app.post('/api/admin/refresh', requireAdmin, async (req, res) => {
     try {
       const jwtSecret = await getJwtSecret();
@@ -1948,14 +2428,233 @@ function createApp(options = {}) {
       const now = Math.max(Date.now(), validAfterMs);
       const expiresAt = now + ADMIN_SESSION_TTL_MS;
       const token = signAdminToken({ role: 'admin', iat: now, exp: expiresAt }, jwtSecret);
+      const csrfToken = crypto.randomBytes(24).toString('hex');
+      issueAdminSessionCookies(req, res, token, csrfToken, trustProxy, ADMIN_SESSION_TTL_MS);
       return res.json({
         success: true,
-        token,
+        csrf_token: csrfToken,
         expires_at: expiresAt,
         expires_in_seconds: Math.floor(ADMIN_SESSION_TTL_MS / 1000)
       });
     } catch (err) {
       return sendSafeServerError(res, 'ADMIN_REFRESH', err);
+    }
+  });
+
+  // =========================================================================
+  // AUTH MULTI-ROL (ADMIN / MASTER / REVENDEDOR) — COOKIE HttpOnly + CSRF
+  // =========================================================================
+  app.post('/api/auth/login', adminLoginLimiter, async (req, res) => {
+    try {
+      const clientIp = getClientIp(req);
+      const lockSec = getAdminAuthLockSeconds(clientIp);
+      if (lockSec > 0) {
+        const waitMinutes = Math.ceil(lockSec / 60);
+        res.setHeader('Retry-After', String(lockSec));
+        return res.status(429).json({
+          error: `Demasiados intentos fallidos. Intenta nuevamente en ${waitMinutes} minutos.`,
+          code: 'LOGIN_LOCKED'
+        });
+      }
+
+      const rawUser = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+      const password = req.body?.password;
+      const jwtSecret = await getJwtSecret();
+
+      // Si no se envía username (o es "admin"), autenticar como Administrador maestro
+      if (!rawUser || rawUser.toLowerCase() === 'admin') {
+        if (!(await enforceCfAccess(req, res))) return;
+        const storedHash = await getAdminPasswordHash();
+        if (!storedHash) {
+          return res.status(503).json({ error: 'Administrador no configurado.' });
+        }
+        if (!(await verifyAdminPassword(password, storedHash))) {
+          recordAdminAuthFailure(clientIp);
+          auditLog.record({
+            actor: 'admin:login',
+            ip: clientIp,
+            action: 'AUTH_LOGIN_FAILED',
+            result: 'DENIED',
+            summary: 'Intento fallido de inicio de sesión admin (/api/auth/login)'
+          });
+          return res.status(401).json({ error: 'Credenciales inválidas.' });
+        }
+        clearAdminAuthFailures(clientIp);
+        const validAfterMs = await getTokensValidAfterMs();
+        const now = Math.max(Date.now(), validAfterMs);
+        const expiresAt = now + ADMIN_SESSION_TTL_MS;
+        const token = signAdminToken({ role: 'admin', iat: now, exp: expiresAt }, jwtSecret);
+        const csrfToken = crypto.randomBytes(24).toString('hex');
+        issueAdminSessionCookies(req, res, token, csrfToken, trustProxy, ADMIN_SESSION_TTL_MS);
+        auditLog.record({
+          actor: req.cfAccess?.email ? `cf:${req.cfAccess.email}` : 'admin:login',
+          ip: clientIp,
+          action: 'ADMIN_LOGIN',
+          summary: 'Inicio de sesión admin exitoso (/api/auth/login)'
+        });
+        return res.json({
+          success: true,
+          role: 'admin',
+          username: 'admin',
+          csrf_token: csrfToken,
+          expires_at: expiresAt,
+          expires_in_seconds: Math.floor(ADMIN_SESSION_TTL_MS / 1000)
+        });
+      }
+
+      // Login web de Master o Revendedor (verificado con scrypt asíncrono)
+      const accRes = await database.query(
+        'SELECT id, username, display_name, password_hash, role, auspex_reseller_id, parent_reseller_id, tokens_valid_after_ms, is_active FROM reseller_accounts WHERE LOWER(username) = LOWER(?) LIMIT 1',
+        [rawUser]
+      );
+      const acc = accRes.rows[0];
+      if (!acc || !(await verifyAdminPassword(password, acc.password_hash))) {
+        recordAdminAuthFailure(clientIp);
+        auditLog.record({
+          actor: `reseller:${rawUser}`,
+          ip: clientIp,
+          action: 'RESELLER_LOGIN_FAILED',
+          result: 'DENIED',
+          summary: `Intento fallido de login revendedor (${rawUser})`
+        });
+        return res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
+      }
+      if (Number(acc.is_active) !== 1) {
+        return res.status(403).json({ error: 'Esta cuenta de revendedor está desactivada.', code: 'RESELLER_DISABLED' });
+      }
+
+      clearAdminAuthFailures(clientIp);
+      const now = Math.max(Date.now(), Number(acc.tokens_valid_after_ms) || 0);
+      const expiresAt = now + ADMIN_SESSION_TTL_MS;
+      const token = signAdminToken({
+        role: acc.role,
+        account_id: acc.id,
+        username: acc.username,
+        reseller_id: acc.auspex_reseller_id,
+        auspex_reseller_id: acc.auspex_reseller_id,
+        iat: now,
+        exp: expiresAt
+      }, jwtSecret);
+      const csrfToken = crypto.randomBytes(24).toString('hex');
+      issueAdminSessionCookies(req, res, token, csrfToken, trustProxy, ADMIN_SESSION_TTL_MS);
+
+      auditLog.record({
+        actor: `${acc.role}:${acc.username}`,
+        ip: clientIp,
+        action: 'RESELLER_WEB_LOGIN',
+        resource_id: acc.auspex_reseller_id,
+        summary: `Inicio de sesión web (${acc.role}) para ${acc.username}`
+      });
+
+      return res.json({
+        success: true,
+        role: acc.role,
+        username: acc.username,
+        display_name: acc.display_name,
+        reseller_id: acc.auspex_reseller_id,
+        auspex_reseller_id: acc.auspex_reseller_id,
+        parent_reseller_id: acc.parent_reseller_id || null,
+        csrf_token: csrfToken,
+        expires_at: expiresAt,
+        expires_in_seconds: Math.floor(ADMIN_SESSION_TTL_MS / 1000)
+      });
+    } catch (err) {
+      return sendSafeServerError(res, 'AUTH_LOGIN', err);
+    }
+  });
+
+  app.get('/api/auth/session', requireSession(['admin', 'master', 'reseller']), (req, res) => {
+    const cookies = parseRequestCookies(req);
+    let csrfToken = typeof cookies[ADMIN_CSRF_COOKIE] === 'string' ? cookies[ADMIN_CSRF_COOKIE] : '';
+    if (!csrfToken && req.auth?.auth === 'cookie') {
+      csrfToken = crypto.randomBytes(24).toString('hex');
+      const secureAttr = isHttpsOrProdCookieSecure(req, trustProxy) ? '; Secure' : '';
+      const maxAgeSec = Math.max(60, Math.floor(((req.auth.exp || Date.now() + 3600000) - Date.now()) / 1000));
+      res.setHeader(
+        'Set-Cookie',
+        `${ADMIN_CSRF_COOKIE}=${encodeURIComponent(csrfToken)}; Path=/; Max-Age=${maxAgeSec}; SameSite=Strict${secureAttr}`
+      );
+    }
+    return res.json({
+      authenticated: true,
+      role: req.auth.role,
+      username: req.auth.username,
+      display_name: req.auth.display_name || req.auth.username,
+      reseller_id: req.auth.reseller_id || null,
+      auspex_reseller_id: req.auth.auspex_reseller_id || null,
+      parent_reseller_id: req.auth.parent_reseller_id || null,
+      csrf_token: csrfToken || null,
+      expires_at: req.auth.exp || null,
+      cf_access: req.cfAccess || null
+    });
+  });
+
+  app.post('/api/auth/logout', requireSession(['admin', 'master', 'reseller']), (req, res) => {
+    clearAdminSessionCookies(req, res, trustProxy);
+    auditLog.record({
+      actor: getAuditActor(req),
+      ip: getClientIp(req),
+      action: 'AUTH_LOGOUT',
+      summary: `Cierre de sesión (${req.auth?.role || 'unknown'})`
+    });
+    return res.json({ success: true });
+  });
+
+  app.post('/api/auth/change-password', requireSession(['admin', 'master', 'reseller']), async (req, res) => {
+    const clientIp = getClientIp(req);
+    try {
+      const { current_password, new_password } = req.body || {};
+      if (!current_password || typeof current_password !== 'string') {
+        return res.status(400).json({ error: 'Debes ingresar tu contraseña actual.', code: 'CURRENT_PASSWORD_REQUIRED' });
+      }
+      if (!new_password || typeof new_password !== 'string' || new_password.length < 8) {
+        return res.status(400).json({ error: 'La nueva contraseña debe tener al menos 8 caracteres.' });
+      }
+
+      if (req.auth.role === 'admin') {
+        const storedHash = await getAdminPasswordHash();
+        if (!storedHash) return res.status(503).json({ error: 'Administrador no configurado.' });
+        if (!(await verifyAdminPassword(current_password, storedHash))) {
+          recordAdminAuthFailure(clientIp);
+          return res.status(401).json({ error: 'La contraseña actual es incorrecta.', code: 'INVALID_CURRENT_PASSWORD' });
+        }
+        clearAdminAuthFailures(clientIp);
+        const hashed = await hashAdminPassword(new_password);
+        await database.query(
+          `INSERT INTO admin_config (key, value) VALUES ('admin_password_hash', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+          [hashed]
+        );
+        await advanceTokensValidAfterMs();
+        clearAdminSessionCookies(req, res, trustProxy);
+        auditLog.record({ actor: getAuditActor(req), ip: clientIp, action: 'ADMIN_PASSWORD_CHANGED', summary: 'Contraseña admin rotada (/api/auth/change-password)' });
+        return res.json({ success: true, message: 'Contraseña actualizada. Inicia sesión nuevamente.' });
+      }
+
+      const accRes = await database.query('SELECT id, password_hash FROM reseller_accounts WHERE id = ? LIMIT 1', [req.auth.account_id]);
+      const acc = accRes.rows[0];
+      if (!acc || !(await verifyAdminPassword(current_password, acc.password_hash))) {
+        recordAdminAuthFailure(clientIp);
+        return res.status(401).json({ error: 'La contraseña actual es incorrecta.', code: 'INVALID_CURRENT_PASSWORD' });
+      }
+      clearAdminAuthFailures(clientIp);
+      const hashed = await hashAdminPassword(new_password);
+      const now = Date.now() + 1;
+      await database.query(
+        'UPDATE reseller_accounts SET password_hash = ?, tokens_valid_after_ms = ?, updated_at_ms = ? WHERE id = ?',
+        [hashed, now, now, acc.id]
+      );
+      clearAdminSessionCookies(req, res, trustProxy);
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: clientIp,
+        action: 'RESELLER_PASSWORD_CHANGED',
+        resource_id: req.auth.auspex_reseller_id,
+        summary: `Contraseña rotada para ${req.auth.username} y sesiones previas revocadas`
+      });
+      return res.json({ success: true, message: 'Contraseña actualizada. Todas tus sesiones previas fueron invalidadas.' });
+    } catch (err) {
+      return sendSafeServerError(res, 'AUTH_CHANGE_PASSWORD', err);
     }
   });
 
@@ -1992,11 +2691,13 @@ function createApp(options = {}) {
       return res.status(400).json({ error: 'Faltan campos obligatorios (id, name, domain, ip, api_url).' });
     }
 
-    const urlCheck = validateEdgeApiUrl(api_url, {
-      allowInsecureHttp: process.env.ALLOW_INSECURE_EDGE_HTTP === 'true'
+    const urlCheck = await resolveAndValidateEdgeUrl(api_url, {
+      allowInsecureHttp: process.env.ALLOW_INSECURE_EDGE_HTTP === 'true',
+      allowLoopback: true,
+      lookupFn: options.dnsLookup
     });
     if (!urlCheck.valid) {
-      return res.status(400).json({ error: urlCheck.error });
+      return res.status(400).json({ error: urlCheck.error, code: urlCheck.code || 'FIELD_INVALID' });
     }
 
     try {
@@ -2043,11 +2744,13 @@ function createApp(options = {}) {
 
     let sanitizedApiUrl = api_url;
     if (api_url !== undefined && api_url !== null && api_url !== '') {
-      const urlCheck = validateEdgeApiUrl(api_url, {
-        allowInsecureHttp: process.env.ALLOW_INSECURE_EDGE_HTTP === 'true'
+      const urlCheck = await resolveAndValidateEdgeUrl(api_url, {
+        allowInsecureHttp: process.env.ALLOW_INSECURE_EDGE_HTTP === 'true',
+        allowLoopback: true,
+        lookupFn: options.dnsLookup
       });
       if (!urlCheck.valid) {
-        return res.status(400).json({ error: urlCheck.error });
+        return res.status(400).json({ error: urlCheck.error, code: urlCheck.code || 'FIELD_INVALID' });
       }
       sanitizedApiUrl = urlCheck.url;
     }
@@ -2103,7 +2806,9 @@ function createApp(options = {}) {
       if (srv.rowCount === 0) return res.status(404).json({ error: 'Servidor no encontrado' });
 
       const startTime = Date.now();
-      const health = await checkEdgeHealth(srv.rows[0].api_url, srv.rows[0].api_secret);
+      const health = await checkEdgeHealth(srv.rows[0].api_url, srv.rows[0].api_secret, 3000, {
+        lookupFn: options.dnsLookup
+      });
       const latency = Date.now() - startTime;
 
       res.json({ ...health, latency_ms: latency });
@@ -2316,25 +3021,495 @@ function createApp(options = {}) {
     }
   });
 
-  // 6. Listar / buscar usuarios en Auspex
-  app.get('/api/admin/auspex/users', requireAdmin, async (req, res) => {
+  const VALID_USER_STATUSES = new Set(['ACTIVE', 'PENDING_ACTIVATION', 'EXPIRED', 'SUSPENDED', 'BANNED', 'DELETED_SOFT']);
+  const VALID_USER_AUTH_MODES = new Set(['USERPASS', 'HWID', 'VIP_SEAT']);
+  const VALID_BATCH_ACTIONS = new Set(['ban', 'unban', 'suspend', 'unsuspend', 'soft_delete', 'restore', 'reset_usage', 'kick']);
+
+  const parseUsersListQuery = (query = {}) => {
+    const fields = {};
+    const parsed = {};
+
+    if (typeof query.q === 'string' && query.q.trim()) {
+      parsed.q = query.q.trim().slice(0, 128);
+    }
+    if (typeof query.tier === 'string' && query.tier.trim()) {
+      const t = query.tier.trim().toUpperCase();
+      if (t !== 'FREE' && t !== 'VIP') fields.tier = 'Debe ser FREE o VIP.';
+      else parsed.tier = t;
+    }
+    if (typeof query.status === 'string' && query.status.trim()) {
+      const s = query.status.trim().toUpperCase();
+      if (!VALID_USER_STATUSES.has(s)) fields.status = 'Estado inválido.';
+      else parsed.status = s;
+    }
+    if (typeof query.auth_mode === 'string' && query.auth_mode.trim()) {
+      const am = query.auth_mode.trim().toUpperCase();
+      if (!VALID_USER_AUTH_MODES.has(am)) fields.auth_mode = 'Debe ser USERPASS, HWID o VIP_SEAT.';
+      else parsed.auth_mode = am;
+    }
+    if (typeof query.reseller_id === 'string' && query.reseller_id.trim()) {
+      parsed.reseller_id = query.reseller_id.trim().slice(0, 128);
+    }
+    if (typeof query.tag === 'string' && query.tag.trim()) {
+      parsed.tag = query.tag.trim().slice(0, 64);
+    }
+    if (query.online_only !== undefined && query.online_only !== '') {
+      const raw = String(query.online_only).trim().toLowerCase();
+      if (raw === '1' || raw === 'true' || raw === 'yes') parsed.online_only = '1';
+    }
+    if (query.expiring_in_days !== undefined && String(query.expiring_in_days).trim() !== '') {
+      const expDays = Number(query.expiring_in_days);
+      if (!Number.isInteger(expDays) || expDays < 1 || expDays > 365) {
+        fields.expiring_in_days = 'Debe ser un entero entre 1 y 365.';
+      } else {
+        parsed.expiring_in_days = expDays;
+      }
+    }
+    if (typeof query.view === 'string' && query.view.trim()) {
+      const v = query.view.trim().toLowerCase();
+      if (v !== 'active' && v !== 'trash') fields.view = 'Debe ser active o trash.';
+      else parsed.view = v;
+    }
+    if (query.page !== undefined && String(query.page).trim() !== '') {
+      const p = Number(query.page);
+      if (!Number.isInteger(p) || p < 1 || p > 100000) fields.page = 'Debe ser un entero >= 1.';
+      else parsed.page = p;
+    }
+    if (query.limit !== undefined && String(query.limit).trim() !== '') {
+      const l = Number(query.limit);
+      if (!Number.isInteger(l) || l < 1 || l > 200) fields.limit = 'Debe ser un entero entre 1 y 200.';
+      else parsed.limit = l;
+    }
+    return { fields, parsed };
+  };
+
+  /**
+   * Sanitiza una celda CSV contra CSV/Formula Injection (CWE-1236) y escapa comillas RFC 4180.
+   */
+  const sanitizeCsvCell = (value) => {
+    if (value === null || value === undefined) return '""';
+    let str = String(value).replace(/\r\n/g, ' ').replace(/[\r\n]/g, ' ');
+    if (/^[=+\-@\t\r]/.test(str) || /^[=+\-@\t\r]/.test(str.trimStart())) {
+      str = `'${str}`;
+    }
+    return `"${str.replace(/"/g, '""')}"`;
+  };
+
+  const proxyUserAction = ({ errorTag, auditAction, validatePayload, invokeClient, summarize }) => async (req, res) => {
     try {
-      const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
-      const tier = typeof req.query.tier === 'string' && req.query.tier.trim() ? req.query.tier.trim().toUpperCase() : undefined;
-      if (tier && tier !== 'FREE' && tier !== 'VIP') {
-        return res.status(400).json({
-          ok: false,
-          error: 'Filtro tier inválido.',
-          code: 'FIELD_INVALID',
-          fields: { tier: 'Debe ser FREE o VIP.' }
+      const { userId } = req.params;
+      if (!AUSPEX_ENTITY_ID_RE.test(userId)) {
+        return res.status(400).json({ ok: false, error: 'userId inválido.', code: 'FIELD_INVALID' });
+      }
+      const rawBody = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      let payload = {};
+      if (validatePayload) {
+        const check = validatePayload(req, rawBody);
+        if (check?.error) {
+          return res.status(400).json({
+            ok: false,
+            error: check.error,
+            code: 'FIELD_INVALID',
+            ...(check.fields ? { fields: check.fields } : {})
+          });
+        }
+        payload = check?.payload || {};
+      }
+      const result = await invokeClient(userId, payload, req);
+      if (auditAction) {
+        auditLog.record({
+          actor: getAuditActor(req),
+          ip: getClientIp(req),
+          action: auditAction,
+          resource_id: userId,
+          summary: summarize ? summarize(userId, payload, result) : `${auditAction} ${userId}`,
+          result: result.ok ? 'OK' : 'ERROR'
         });
       }
-      const result = await auspexClient.listUsers({ q, tier });
+      return res.status(result.status).json(result.data);
+    } catch (err) {
+      return handleAuspexError(res, errorTag, err);
+    }
+  };
+
+  // 6. Listar / buscar usuarios en Auspex (con quick-filters, facets y paginación)
+  app.get('/api/admin/auspex/users', requireAdmin, async (req, res) => {
+    try {
+      const { fields, parsed } = parseUsersListQuery(req.query);
+      if (Object.keys(fields).length > 0) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Filtros de búsqueda inválidos.',
+          code: 'FIELD_INVALID',
+          fields
+        });
+      }
+      const result = await auspexClient.listUsers(parsed);
       return res.status(result.status).json(result.data);
     } catch (err) {
       return handleAuspexError(res, 'AUSPEX_USERS_LIST', err);
     }
   });
+
+  // 6b. Exportar listado de usuarios filtrado a CSV seguro (anti Formula Injection, sin secretos)
+  app.get('/api/admin/auspex/users/export.csv', requireAdmin, async (req, res) => {
+    try {
+      const { fields, parsed } = parseUsersListQuery(req.query);
+      if (Object.keys(fields).length > 0) {
+        return res.status(400).json({ ok: false, error: 'Filtros inválidos para exportación.', code: 'FIELD_INVALID', fields });
+      }
+      const collected = [];
+      const maxPages = 20;
+      let page = 1;
+      let totalPages = 1;
+      while (page <= maxPages && page <= totalPages) {
+        const result = await auspexClient.listUsers({ ...parsed, page, limit: 200 });
+        if (!result.ok) {
+          return res.status(result.status).json(result.data);
+        }
+        const rows = Array.isArray(result.data?.users)
+          ? result.data.users
+          : (Array.isArray(result.data) ? result.data : []);
+        collected.push(...rows);
+        totalPages = Math.max(1, Number(result.data?.total_pages) || 1);
+        if (rows.length < 200) break;
+        page += 1;
+      }
+
+      const headers = [
+        'user_id', 'username', 'alias', 'tier', 'auth_mode', 'status', 'hwid',
+        'seat_id', 'subscription_id', 'reseller_id', 'max_connections', 'expires_at_utc',
+        'used_gb', 'quota_gb', 'online_sessions', 'tags', 'whatsapp', 'ban_category', 'created_at_utc'
+      ];
+      const toIso = (ms) => {
+        const num = Number(ms);
+        return Number.isFinite(num) && num > 0 ? new Date(num).toISOString() : '';
+      };
+      const toGb = (bytes) => {
+        const num = Number(bytes);
+        return Number.isFinite(num) && num > 0 ? (num / (1024 * 1024 * 1024)).toFixed(2) : '0.00';
+      };
+
+      const lines = [headers.map(sanitizeCsvCell).join(',')];
+      for (const u of collected) {
+        const row = [
+          u.user_id || '',
+          u.username || '',
+          u.alias || '',
+          u.tier || '',
+          u.auth_mode || '',
+          u.status || '',
+          u.hwid || '',
+          u.seat_id || '',
+          u.subscription_id || '',
+          u.reseller_id || '',
+          Number(u.max_connections ?? 1),
+          toIso(u.expires_at),
+          toGb(u.total_bytes_used),
+          Number(u.quota_bytes) > 0 ? toGb(u.quota_bytes) : '0',
+          Number(u.online_sessions_count || 0),
+          Array.isArray(u.tags) ? u.tags.join('|') : '',
+          u.whatsapp || '',
+          u.ban_category || '',
+          toIso(u.created_at)
+        ];
+        lines.push(row.map(sanitizeCsvCell).join(','));
+      }
+
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'AUSPEX_USERS_EXPORT_CSV',
+        resource_id: 'users',
+        summary: `Exportación CSV de usuarios (${collected.length} filas)`,
+        result: 'OK'
+      });
+
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="auspex-users-${stamp}.csv"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).send(`\uFEFF${lines.join('\r\n')}`);
+    } catch (err) {
+      return handleAuspexError(res, 'AUSPEX_USERS_EXPORT', err);
+    }
+  });
+
+  // 6c. Acciones masivas por lote (<=100 usuarios)
+  app.post('/api/admin/auspex/users/batch', requireAdmin, async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : '';
+      if (!VALID_BATCH_ACTIONS.has(action)) {
+        return res.status(400).json({ ok: false, error: 'Acción masiva no permitida.', code: 'FIELD_INVALID', fields: { action: 'Acción inválida.' } });
+      }
+      const userIds = Array.isArray(body.user_ids)
+        ? [...new Set(body.user_ids.map((id) => String(id || '').trim()).filter(Boolean))]
+        : [];
+      if (userIds.length === 0 || userIds.length > 100) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Debes seleccionar entre 1 y 100 usuarios.',
+          code: 'FIELD_INVALID',
+          fields: { user_ids: 'Mínimo 1 y máximo 100 usuarios por lote.' }
+        });
+      }
+      if (userIds.some((id) => !AUSPEX_ENTITY_ID_RE.test(id))) {
+        return res.status(400).json({ ok: false, error: 'Uno o más user_ids son inválidos.', code: 'FIELD_INVALID' });
+      }
+      const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {};
+      const result = await auspexClient.batchUsers({ action, user_ids: userIds, params });
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'AUSPEX_USERS_BATCH',
+        resource_id: action,
+        summary: `Lote ${action} sobre ${userIds.length} usuarios (ok=${result.data?.succeeded?.length ?? 0}, fail=${result.data?.failed?.length ?? 0})`,
+        result: result.ok ? 'OK' : 'ERROR'
+      });
+      return res.status(result.status).json(result.data);
+    } catch (err) {
+      return handleAuspexError(res, 'AUSPEX_USERS_BATCH', err);
+    }
+  });
+
+  // 6d. Detalle, sesiones en vivo y timeline de usuario
+  app.get('/api/admin/auspex/users/:userId', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_DETAIL',
+    invokeClient: (userId) => auspexClient.getUser(userId)
+  }));
+
+  app.get('/api/admin/auspex/users/:userId/live', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_LIVE',
+    invokeClient: (userId) => auspexClient.getUserLive(userId)
+  }));
+
+  app.get('/api/admin/auspex/users/:userId/timeline', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_TIMELINE',
+    invokeClient: (userId) => auspexClient.getUserTimeline(userId)
+  }));
+
+  // 6e. Edición de vencimiento, cuota, max_connections y CRM
+  app.patch('/api/admin/auspex/users/:userId', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_PATCH',
+    auditAction: 'AUSPEX_USER_UPDATED',
+    validatePayload: (_req, body) => {
+      const clean = {};
+      const fields = {};
+      if (body.expires_at !== undefined) {
+        const parsed = typeof body.expires_at === 'number' ? body.expires_at : Date.parse(String(body.expires_at));
+        if (!Number.isFinite(parsed) || parsed <= 0) fields.expires_at = 'Fecha o timestamp UTC inválido.';
+        else clean.expires_at = parsed;
+      }
+      if (body.confirm_large_delta !== undefined) clean.confirm_large_delta = Boolean(body.confirm_large_delta);
+      if (body.delta_days !== undefined) {
+        const d = Number(body.delta_days);
+        if (!Number.isFinite(d) || d < -365 || d > 365 || d === 0) fields.delta_days = 'Debe ser distinto de 0 entre -365 y +365.';
+        else clean.delta_days = d;
+      }
+      if (body.quota_bytes !== undefined) {
+        const qb = Number(body.quota_bytes);
+        if (!Number.isFinite(qb) || qb < 0) fields.quota_bytes = 'Debe ser >= 0.';
+        else clean.quota_bytes = Math.floor(qb);
+      }
+      if (body.max_connections !== undefined) {
+        const mc = Number(body.max_connections);
+        if (!Number.isInteger(mc) || mc < 1 || mc > 50) fields.max_connections = 'Entero entre 1 y 50.';
+        else clean.max_connections = mc;
+      }
+      if (body.alias !== undefined) {
+        clean.alias = body.alias === null ? null : String(body.alias).trim().slice(0, 64);
+      }
+      if (body.admin_notes !== undefined) {
+        clean.admin_notes = body.admin_notes === null ? null : String(body.admin_notes).trim().slice(0, 500);
+      }
+      if (body.reseller_notes !== undefined) {
+        clean.reseller_notes = body.reseller_notes === null ? null : String(body.reseller_notes).trim().slice(0, 500);
+      }
+      if (body.tags !== undefined) {
+        if (!Array.isArray(body.tags)) fields.tags = 'Debe ser un arreglo de etiquetas.';
+        else clean.tags = body.tags.map((t) => String(t || '').trim().slice(0, 32)).filter(Boolean).slice(0, 20);
+      }
+      if (body.whatsapp !== undefined) {
+        const wa = body.whatsapp === null ? '' : String(body.whatsapp).trim();
+        if (wa && !/^\+[1-9]\d{6,14}$/.test(wa)) fields.whatsapp = 'Usa formato internacional E.164 (ej. +5491122334455).';
+        else clean.whatsapp = wa;
+      }
+      if (body.subscription_id !== undefined) {
+        clean.subscription_id = body.subscription_id === null ? null : String(body.subscription_id).trim().slice(0, 64);
+      }
+      if (Object.keys(fields).length > 0) return { error: 'Campos inválidos al actualizar usuario.', fields };
+      if (Object.keys(clean).length === 0) return { error: 'Se requiere al menos un campo a modificar.' };
+      return { payload: clean };
+    },
+    invokeClient: (userId, payload) => auspexClient.patchUser(userId, payload),
+    summarize: (userId, payload) => `Actualizado usuario ${userId} (${Object.keys(payload).join(', ')})`
+  }));
+
+  // 6f. Operaciones de ciclo de vida, seguridad, sesiones y credenciales
+  app.post('/api/admin/auspex/users/:userId/unban', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_UNBAN',
+    auditAction: 'AUSPEX_USER_UNBANNED',
+    validatePayload: (_req, body) => {
+      const payload = {};
+      if (typeof body.reason === 'string' && body.reason.trim()) payload.reason = body.reason.trim().slice(0, 250);
+      if (body.confirm_abuse === true) payload.confirm_abuse = true;
+      return { payload };
+    },
+    invokeClient: (userId, payload) => auspexClient.unbanUser(userId, payload),
+    summarize: (userId, payload) => `Desbaneado usuario ${userId}${payload.reason ? ` (${payload.reason})` : ''}`
+  }));
+
+  app.post('/api/admin/auspex/users/:userId/suspend', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_SUSPEND',
+    auditAction: 'AUSPEX_USER_SUSPENDED',
+    validatePayload: (_req, body) => ({
+      payload: {
+        freeze_expiration: body.freeze_expiration !== false,
+        ...(typeof body.reason === 'string' && body.reason.trim() ? { reason: body.reason.trim().slice(0, 200) } : {})
+      }
+    }),
+    invokeClient: (userId, payload) => auspexClient.suspendUser(userId, payload),
+    summarize: (userId, payload) => `Suspendido usuario ${userId} (congelar_dias=${payload.freeze_expiration})`
+  }));
+
+  app.post('/api/admin/auspex/users/:userId/unsuspend', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_UNSUSPEND',
+    auditAction: 'AUSPEX_USER_UNSUSPENDED',
+    validatePayload: (_req, body) => {
+      const payload = {};
+      if (body.max_freeze_days !== undefined) {
+        const mfd = Number(body.max_freeze_days);
+        if (!Number.isInteger(mfd) || mfd < 1 || mfd > 90) {
+          return { error: 'max_freeze_days inválido.', fields: { max_freeze_days: 'Entero entre 1 y 90.' } };
+        }
+        payload.max_freeze_days = mfd;
+      }
+      return { payload };
+    },
+    invokeClient: (userId, payload) => auspexClient.unsuspendUser(userId, payload),
+    summarize: (userId) => `Reactivado usuario suspendido ${userId}`
+  }));
+
+  app.delete('/api/admin/auspex/users/:userId', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_DELETE',
+    auditAction: 'AUSPEX_USER_DELETED',
+    validatePayload: (req, body) => {
+      const rawMode = String(req.query?.mode || body.mode || 'soft').trim().toLowerCase();
+      if (rawMode !== 'soft' && rawMode !== 'hard') {
+        return { error: 'mode inválido.', fields: { mode: 'Debe ser soft o hard.' } };
+      }
+      const confirmUsername = typeof body.confirm_username === 'string' ? body.confirm_username.trim() : undefined;
+      if (rawMode === 'hard' && !confirmUsername) {
+        return { error: 'Hard purge requiere confirm_username.', fields: { confirm_username: 'Requerido para borrado definitivo.' } };
+      }
+      return { payload: { mode: rawMode, confirm_username: confirmUsername } };
+    },
+    invokeClient: (userId, payload) => auspexClient.deleteUser(userId, payload),
+    summarize: (userId, payload) => `Eliminación (${payload.mode}) de usuario ${userId}`
+  }));
+
+  app.post('/api/admin/auspex/users/:userId/restore', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_RESTORE',
+    auditAction: 'AUSPEX_USER_RESTORED',
+    invokeClient: (userId) => auspexClient.restoreUser(userId),
+    summarize: (userId) => `Restaurado usuario ${userId} desde papelera`
+  }));
+
+  app.post('/api/admin/auspex/users/:userId/reset-usage', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_RESET_USAGE',
+    auditAction: 'AUSPEX_USER_USAGE_RESET',
+    invokeClient: (userId) => auspexClient.resetUserUsage(userId),
+    summarize: (userId) => `Contador de consumo GB reseteado para ${userId}`
+  }));
+
+  app.post('/api/admin/auspex/users/:userId/kick', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_KICK',
+    auditAction: 'AUSPEX_USER_KICKED',
+    validatePayload: (_req, body) => {
+      const fields = {};
+      const payload = {};
+      if (body.server_id !== undefined && body.server_id !== null && String(body.server_id).trim() !== '') {
+        const sid = String(body.server_id).trim();
+        if (!AUSPEX_SERVER_ID_RE.test(sid)) fields.server_id = 'server_id inválido.';
+        else payload.server_id = sid;
+      }
+      if (body.pid !== undefined && body.pid !== null && String(body.pid).trim() !== '') {
+        const pid = Number(body.pid);
+        if (!Number.isInteger(pid) || pid < 1 || pid > 4194304) fields.pid = 'PID inválido.';
+        else payload.pid = pid;
+      }
+      if (typeof body.reason === 'string' && body.reason.trim()) payload.reason = body.reason.trim().slice(0, 64);
+      if (body.force === true) payload.force = true;
+      if (Object.keys(fields).length > 0) return { error: 'Parámetros inválidos para kick.', fields };
+      return { payload };
+    },
+    invokeClient: (userId, payload) => auspexClient.kickUser(userId, payload),
+    summarize: (userId, payload) => `Kick en vivo para ${userId}${payload.server_id ? ` (nodo=${payload.server_id})` : ''}${payload.pid ? ` (pid=${payload.pid})` : ''}`
+  }));
+
+  app.post('/api/admin/auspex/users/:userId/change-password', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_CHANGE_PASS',
+    auditAction: 'AUSPEX_USER_PASSWORD_CHANGED',
+    validatePayload: (_req, body) => {
+      if (body.password !== undefined && body.password !== null && String(body.password) !== '') {
+        const pass = String(body.password);
+        if (pass.length < 4 || pass.length > 128 || /[\r\n\0:]/.test(pass)) {
+          return { error: 'Contraseña inválida (4-128 caracteres sin saltos ni ":").', fields: { password: 'Formato inválido.' } };
+        }
+        return { payload: { password: pass } };
+      }
+      return { payload: {} };
+    },
+    invokeClient: (userId, payload) => auspexClient.changeUserPassword(userId, payload),
+    summarize: (userId, _payload, result) => `Rotada contraseña SSH de ${userId} (bv=${result.data?.binding_version ?? '-'})`
+  }));
+
+  app.post('/api/admin/auspex/users/:userId/reissue-code', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_REISSUE_CODE',
+    auditAction: 'AUSPEX_USER_CODE_REISSUED',
+    validatePayload: (_req, body) => {
+      const fields = {};
+      const payload = {};
+      if (body.code_length !== undefined) {
+        const cl = Number(body.code_length);
+        if (!Number.isInteger(cl) || cl < 12 || cl > 16) fields.code_length = 'Entero entre 12 y 16.';
+        else payload.code_length = cl;
+      }
+      if (body.activation_ttl_hours !== undefined) {
+        const ttl = Number(body.activation_ttl_hours);
+        if (!Number.isInteger(ttl) || ttl < 1 || ttl > 720) fields.activation_ttl_hours = 'Entero entre 1 y 720 horas.';
+        else payload.activation_ttl_hours = ttl;
+      }
+      if (Object.keys(fields).length > 0) return { error: 'Parámetros inválidos para reemitir código.', fields };
+      return { payload };
+    },
+    invokeClient: (userId, payload) => auspexClient.reissueUserCode(userId, payload),
+    summarize: (userId, _payload, result) => `Reemitido código único para ${userId} (bv=${result.data?.binding_version ?? '-'})`
+  }));
+
+  app.post('/api/admin/auspex/users/:userId/convert-tier', requireAdmin, proxyUserAction({
+    errorTag: 'AUSPEX_USER_CONVERT_TIER',
+    auditAction: 'AUSPEX_USER_TIER_CONVERTED',
+    validatePayload: (_req, body) => {
+      const targetTier = typeof body.target_tier === 'string' ? body.target_tier.trim().toUpperCase() : '';
+      if (targetTier !== 'FREE' && targetTier !== 'VIP') {
+        return { error: 'target_tier inválido.', fields: { target_tier: 'Debe ser FREE o VIP.' } };
+      }
+      const payload = { target_tier: targetTier };
+      if (body.days !== undefined) {
+        const d = Number(body.days);
+        if (!Number.isInteger(d) || d < 1 || d > 3650) {
+          return { error: 'days inválido.', fields: { days: 'Entero entre 1 y 3650.' } };
+        }
+        payload.days = d;
+      }
+      return { payload };
+    },
+    invokeClient: (userId, payload) => auspexClient.convertUserTier(userId, payload),
+    summarize: (userId, payload) => `Convertido tier de ${userId} a ${payload.target_tier}`
+  }));
 
   // 7. Crear cuenta VIP USERPASS, paquete Multi-HWID o VIP_SEAT en Auspex
   app.post('/api/admin/auspex/users', requireAdmin, async (req, res) => {
@@ -2531,8 +3706,26 @@ function createApp(options = {}) {
       }
 
       const result = await auspexClient.renewSubscription(subId, { days });
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'AUSPEX_SUBSCRIPTION_RENEW',
+        resource_id: subId,
+        result: result.ok ? 'OK' : 'ERROR',
+        summary: result.ok
+          ? `Renovada suscripción ${subId} por +${days} días`
+          : `Error renovando suscripción ${subId} (HTTP ${result.status})`
+      });
       return res.status(result.status).json(result.data);
     } catch (err) {
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'AUSPEX_SUBSCRIPTION_RENEW',
+        resource_id: req.params?.subId || null,
+        result: 'ERROR',
+        summary: `Fallo al renovar suscripción ${req.params?.subId || 'desconocida'}: ${err.message}`
+      });
       return handleAuspexError(res, 'AUSPEX_SUB_RENEW', err);
     }
   });
@@ -3255,15 +4448,49 @@ function createApp(options = {}) {
     }
   });
 
-  // Cambiar contraseña de administrador (guarda hash scrypt y borra legacy texto plano)
+  // Cambiar contraseña de administrador (exige current_password, hash scrypt asíncrono, auditoría + alerta Telegram)
   app.post('/api/admin/change-password', requireAdmin, async (req, res) => {
+    const clientIp = getClientIp(req);
     try {
-      const { new_password } = req.body || {};
+      const { current_password, new_password } = req.body || {};
+      if (!current_password || typeof current_password !== 'string') {
+        return res.status(400).json({
+          error: 'Debes ingresar tu contraseña actual (current_password).',
+          code: 'CURRENT_PASSWORD_REQUIRED'
+        });
+      }
       if (!new_password || typeof new_password !== 'string' || new_password.length < 8) {
         return res.status(400).json({ error: 'La nueva contraseña debe tener al menos 8 caracteres.' });
       }
 
-      const hashed = hashAdminPassword(new_password);
+      const lockSec = getAdminAuthLockSeconds(clientIp);
+      if (lockSec > 0) {
+        const waitMinutes = Math.ceil(lockSec / 60);
+        res.setHeader('Retry-After', String(lockSec));
+        return res.status(429).json({
+          error: `Demasiados intentos fallidos. Intenta nuevamente en ${waitMinutes} minutos.`,
+          code: 'LOGIN_LOCKED'
+        });
+      }
+
+      const storedHash = await getAdminPasswordHash();
+      if (!storedHash) {
+        return res.status(503).json({ error: 'Administrador no configurado.' });
+      }
+      if (!(await verifyAdminPassword(current_password, storedHash))) {
+        recordAdminAuthFailure(clientIp);
+        auditLog.record({
+          actor: getAuditActor(req),
+          ip: clientIp,
+          action: 'ADMIN_PASSWORD_CHANGE_FAILED',
+          result: 'DENIED',
+          summary: 'Intento de cambio de clave admin con contraseña actual incorrecta'
+        });
+        return res.status(401).json({ error: 'La contraseña actual es incorrecta.', code: 'INVALID_CURRENT_PASSWORD' });
+      }
+      clearAdminAuthFailures(clientIp);
+
+      const hashed = await hashAdminPassword(new_password);
       await database.query(
         `INSERT INTO admin_config (key, value) VALUES ('admin_password_hash', ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
@@ -3271,6 +4498,18 @@ function createApp(options = {}) {
       );
       await database.query("DELETE FROM admin_config WHERE key = 'admin_password'");
       await advanceTokensValidAfterMs();
+      clearAdminSessionCookies(req, res, trustProxy);
+
+      const actor = getAuditActor(req);
+      auditLog.record({
+        actor,
+        ip: clientIp,
+        action: 'ADMIN_PASSWORD_CHANGED',
+        summary: 'Contraseña de administrador rotada y sesiones previas revocadas'
+      });
+      auditLog.sendTelegramForensicAlert(
+        `🔐 Contraseña Admin modificada en panel.joif.net\nActor: ${actor}\nIP: ${clientIp}\nTodas las sesiones anteriores fueron invalidadas.`
+      ).catch(() => {});
 
       res.json({ success: true, message: 'Contraseña de administrador actualizada. Todas las sesiones anteriores fueron invalidadas.' });
     } catch (err) {
@@ -3356,13 +4595,870 @@ function createApp(options = {}) {
     }
   });
 
-  // Eliminar API Key
+  // Eliminar API Key legacy
   app.delete('/api/admin/api-keys/:id', requireAdmin, async (req, res) => {
     try {
       await database.query('DELETE FROM api_keys WHERE id = ?', [req.params.id]);
       res.json({ success: true, message: 'API Key eliminada.' });
     } catch (err) {
       return sendSafeServerError(res, 'ADMIN_API_KEYS_DELETE', err);
+    }
+  });
+
+  // =========================================================================
+  // FASE 2: ADMIN REVENDEDORES, RECARGAS MANUALES & API KEYS V2 (SHA-256)
+  // =========================================================================
+  app.get('/api/admin/resellers', requireAdmin, async (_req, res) => {
+    try {
+      const rowsRes = await database.query(`
+        SELECT id, username, display_name, role, auspex_reseller_id, parent_reseller_id,
+               tokens_valid_after_ms, is_active, created_at_ms, updated_at_ms
+        FROM reseller_accounts
+        ORDER BY created_at_ms DESC
+      `);
+      const resellers = rowsRes.rows || [];
+
+      const enriched = await Promise.all(resellers.map(async (r) => {
+        if (!auspexClient.isConfigured()) {
+          return { ...r, auspex: null };
+        }
+        try {
+          const aus = await auspexClient.getReseller(r.auspex_reseller_id);
+          return { ...r, auspex: aus.ok ? (aus.data?.reseller || null) : null };
+        } catch {
+          return { ...r, auspex: null };
+        }
+      }));
+
+      const pendingRes = await database.query(
+        "SELECT COUNT(*) AS cnt FROM topup_requests WHERE status = 'PENDING_REVIEW'"
+      );
+      return res.json({
+        ok: true,
+        resellers: enriched,
+        pending_topups_count: Number(pendingRes.rows[0]?.cnt || 0)
+      });
+    } catch (err) {
+      return sendSafeServerError(res, 'ADMIN_RESELLERS_LIST', err);
+    }
+  });
+
+  app.post('/api/admin/resellers', requireAdmin, async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+      const displayName = typeof body.display_name === 'string' && body.display_name.trim()
+        ? body.display_name.trim().slice(0, 64)
+        : username;
+      const password = typeof body.password === 'string' ? body.password : '';
+      const role = String(body.role || 'reseller').trim().toLowerCase() === 'master' ? 'master' : 'reseller';
+      const parentResellerId = typeof body.parent_reseller_id === 'string' && body.parent_reseller_id.trim()
+        ? body.parent_reseller_id.trim()
+        : null;
+      const maxActiveSeats = Math.min(5000, Math.max(1, Number(body.max_active_seats) || 50));
+      const dailyTrialLimit = Math.min(500, Math.max(0, Number(body.daily_trial_limit ?? 5)));
+
+      if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
+        return res.status(400).json({ ok: false, error: 'username inválido (3-32 caracteres a-z, 0-9, ._-).' });
+      }
+      if (!password || password.length < 8) {
+        return res.status(400).json({ ok: false, error: 'La contraseña debe tener al menos 8 caracteres.' });
+      }
+
+      const existing = await database.query('SELECT id FROM reseller_accounts WHERE LOWER(username) = LOWER(?) LIMIT 1', [username]);
+      if (existing.rowCount > 0) {
+        return res.status(409).json({ ok: false, error: 'El username ya está registrado.', code: 'USERNAME_TAKEN' });
+      }
+
+      if (!auspexClient.isConfigured()) {
+        return res.status(503).json({ ok: false, error: 'Auspex Sync no está configurado para crear revendedores.', code: 'AUSPEX_NOT_CONFIGURED' });
+      }
+
+      const ausCreated = await auspexClient.createReseller({
+        name: displayName,
+        parent_reseller_id: parentResellerId,
+        max_active_seats: maxActiveSeats,
+        daily_trial_limit: dailyTrialLimit
+      });
+      if (!ausCreated.ok || !ausCreated.data?.reseller?.reseller_id) {
+        return res.status(ausCreated.status || 502).json(ausCreated.data || { ok: false, error: 'Error creando revendedor en Auspex.' });
+      }
+
+      const auspexResellerId = ausCreated.data.reseller.reseller_id;
+      let delegateKeyEnc = null;
+      try {
+        const keyRes = await auspexClient.issueResellerApiKey(auspexResellerId, {});
+        if (keyRes.ok && keyRes.data?.api_key) {
+          const encMaster = await getDelegateEncSecret();
+          delegateKeyEnc = encryptDelegateSecret(keyRes.data.api_key, encMaster);
+        }
+      } catch {}
+
+      const passwordHash = await hashAdminPassword(password);
+      const now = Date.now();
+      const ins = await database.query(`
+        INSERT INTO reseller_accounts (
+          username, display_name, password_hash, role, auspex_reseller_id,
+          parent_reseller_id, auspex_delegate_key_enc, tokens_valid_after_ms,
+          is_active, created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)
+      `, [username, displayName, passwordHash, role, auspexResellerId, parentResellerId, delegateKeyEnc, now, now]);
+
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'ADMIN_RESELLER_CREATED',
+        resource_id: auspexResellerId,
+        summary: `Creado ${role} web "${username}" -> Auspex ${auspexResellerId}`
+      });
+
+      return res.status(201).json({
+        ok: true,
+        account: {
+          id: ins.lastID,
+          username,
+          display_name: displayName,
+          role,
+          auspex_reseller_id: auspexResellerId,
+          parent_reseller_id: parentResellerId,
+          is_active: 1
+        },
+        auspex: ausCreated.data.reseller
+      });
+    } catch (err) {
+      return handleAuspexError(res, 'ADMIN_RESELLER_CREATE', err);
+    }
+  });
+
+  app.get('/api/admin/resellers/topup-requests', requireAdmin, async (req, res) => {
+    try {
+      const status = typeof req.query?.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+      const validStatuses = new Set(['PENDING_REVIEW', 'APPROVED', 'REJECTED']);
+      if (status && !validStatuses.has(status)) {
+        return res.status(400).json({ ok: false, error: 'status inválido.' });
+      }
+      const rows = status
+        ? await database.query(`
+            SELECT t.*, a.username AS account_username, a.display_name AS account_display_name
+            FROM topup_requests t
+            LEFT JOIN reseller_accounts a ON a.auspex_reseller_id = t.auspex_reseller_id
+            WHERE t.status = ?
+            ORDER BY t.created_at_ms DESC LIMIT 200
+          `, [status])
+        : await database.query(`
+            SELECT t.*, a.username AS account_username, a.display_name AS account_display_name
+            FROM topup_requests t
+            LEFT JOIN reseller_accounts a ON a.auspex_reseller_id = t.auspex_reseller_id
+            ORDER BY CASE WHEN t.status = 'PENDING_REVIEW' THEN 0 ELSE 1 END, t.created_at_ms DESC LIMIT 200
+          `);
+      return res.json({ ok: true, requests: rows.rows || [] });
+    } catch (err) {
+      return sendSafeServerError(res, 'ADMIN_TOPUP_LIST', err);
+    }
+  });
+
+  app.post('/api/admin/resellers/topup-requests/:requestId/approve', requireAdmin, async (req, res) => {
+    try {
+      const { requestId } = req.params;
+      if (!AUSPEX_ENTITY_ID_RE.test(requestId)) {
+        return res.status(400).json({ ok: false, error: 'requestId inválido.' });
+      }
+      const rowRes = await database.query('SELECT * FROM topup_requests WHERE request_id = ? LIMIT 1', [requestId]);
+      const reqRow = rowRes.rows[0];
+      if (!reqRow) {
+        return res.status(404).json({ ok: false, error: 'Solicitud de recarga no encontrada.' });
+      }
+      if (reqRow.status !== 'PENDING_REVIEW') {
+        return res.status(409).json({ ok: false, code: 'ALREADY_REVIEWED', error: `La solicitud ya está en estado ${reqRow.status}.` });
+      }
+
+      // Doble confirmación obligatoria si supera $100 USD (10,000 centavos)
+      if (Number(reqRow.amount_usd_cents) > 10000 && req.body?.confirm_high_amount !== true) {
+        return res.status(409).json({
+          ok: false,
+          code: 'HIGH_AMOUNT_CONFIRMATION_REQUIRED',
+          error: `Recarga superior a $100 USD ($${(reqRow.amount_usd_cents / 100).toFixed(2)}). Requiere confirm_high_amount: true.`
+        });
+      }
+
+      const actor = getAuditActor(req);
+      const topupRes = await auspexClient.topupReseller(reqRow.auspex_reseller_id, {
+        amount_usd_cents: reqRow.amount_usd_cents,
+        amount_milles: reqRow.amount_milles,
+        provider: reqRow.provider || 'MANUAL',
+        external_receipt_ref: reqRow.external_receipt_ref,
+        approved_by: actor,
+        idempotency_key: `topup-req:${reqRow.request_id}`
+      });
+      if (!topupRes.ok) {
+        return res.status(topupRes.status).json(topupRes.data);
+      }
+
+      const now = Date.now();
+      const reviewNote = typeof req.body?.review_note === 'string' ? req.body.review_note.trim().slice(0, 250) : null;
+      await database.query(`
+        UPDATE topup_requests
+        SET status = 'APPROVED', reviewed_by = ?, review_note = ?, auspex_topup_id = ?, reviewed_at_ms = ?
+        WHERE request_id = ? AND status = 'PENDING_REVIEW'
+      `, [actor, reviewNote, topupRes.data?.topup_id || null, now, reqRow.request_id]);
+
+      auditLog.record({
+        actor,
+        ip: getClientIp(req),
+        action: 'ADMIN_TOPUP_APPROVED',
+        resource_id: reqRow.auspex_reseller_id,
+        summary: `Aprobada recarga ${reqRow.request_id} ($${(reqRow.amount_usd_cents / 100).toFixed(2)} USD / ${(reqRow.amount_milles / 1000).toFixed(3)} JCr, ref=${reqRow.external_receipt_ref})`
+      });
+      auditLog.sendTelegramForensicAlert(
+        `✅ Recarga Manual Aprobada\nRevendedor: ${reqRow.auspex_reseller_id}\nMonto: $${(reqRow.amount_usd_cents / 100).toFixed(2)} USD (${(reqRow.amount_milles / 1000).toFixed(3)} JCr)\nRef: ${reqRow.external_receipt_ref}\nPor: ${actor}`
+      ).catch(() => {});
+
+      return res.json({
+        ok: true,
+        request_id: reqRow.request_id,
+        status: 'APPROVED',
+        auspex: topupRes.data
+      });
+    } catch (err) {
+      return handleAuspexError(res, 'ADMIN_TOPUP_APPROVE', err);
+    }
+  });
+
+  app.post('/api/admin/resellers/topup-requests/:requestId/reject', requireAdmin, async (req, res) => {
+    try {
+      const { requestId } = req.params;
+      if (!AUSPEX_ENTITY_ID_RE.test(requestId)) {
+        return res.status(400).json({ ok: false, error: 'requestId inválido.' });
+      }
+      const actor = getAuditActor(req);
+      const reviewNote = typeof req.body?.review_note === 'string' ? req.body.review_note.trim().slice(0, 250) : 'Comprobante rechazado por administrador.';
+      const upd = await database.query(`
+        UPDATE topup_requests
+        SET status = 'REJECTED', reviewed_by = ?, review_note = ?, reviewed_at_ms = ?
+        WHERE request_id = ? AND status = 'PENDING_REVIEW'
+      `, [actor, reviewNote, Date.now(), requestId]);
+      if (upd.changes !== 1) {
+        return res.status(409).json({ ok: false, error: 'Solicitud no encontrada o ya revisada.' });
+      }
+      auditLog.record({
+        actor,
+        ip: getClientIp(req),
+        action: 'ADMIN_TOPUP_REJECTED',
+        resource_id: requestId,
+        summary: `Rechazada recarga ${requestId} (${reviewNote})`
+      });
+      return res.json({ ok: true, request_id: requestId, status: 'REJECTED' });
+    } catch (err) {
+      return sendSafeServerError(res, 'ADMIN_TOPUP_REJECT', err);
+    }
+  });
+
+  app.get('/api/admin/resellers/:resellerId', requireAdmin, async (req, res) => {
+    try {
+      const { resellerId } = req.params;
+      if (!AUSPEX_ENTITY_ID_RE.test(resellerId)) {
+        return res.status(400).json({ ok: false, error: 'resellerId inválido.' });
+      }
+      const accRes = await database.query(
+        'SELECT id, username, display_name, role, auspex_reseller_id, parent_reseller_id, is_active, created_at_ms FROM reseller_accounts WHERE auspex_reseller_id = ? LIMIT 1',
+        [resellerId]
+      );
+      const topups = await database.query(
+        'SELECT * FROM topup_requests WHERE auspex_reseller_id = ? ORDER BY created_at_ms DESC LIMIT 20',
+        [resellerId]
+      );
+      const aus = await auspexClient.getReseller(resellerId);
+      if (!aus.ok) return res.status(aus.status).json(aus.data);
+      return res.json({
+        ok: true,
+        ...aus.data,
+        account: accRes.rows[0] || null,
+        topup_requests: topups.rows || []
+      });
+    } catch (err) {
+      return handleAuspexError(res, 'ADMIN_RESELLER_DETAIL', err);
+    }
+  });
+
+  app.post('/api/admin/resellers/:resellerId/toggle', requireAdmin, async (req, res) => {
+    try {
+      const { resellerId } = req.params;
+      const rowRes = await database.query('SELECT id, is_active, username FROM reseller_accounts WHERE auspex_reseller_id = ? LIMIT 1', [resellerId]);
+      const acc = rowRes.rows[0];
+      if (!acc) return res.status(404).json({ ok: false, error: 'Cuenta web de revendedor no encontrada.' });
+      const nextActive = Number(acc.is_active) === 1 ? 0 : 1;
+      const now = Date.now() + 1;
+      await database.query(
+        'UPDATE reseller_accounts SET is_active = ?, tokens_valid_after_ms = ?, updated_at_ms = ? WHERE id = ?',
+        [nextActive, now, now, acc.id]
+      );
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: nextActive ? 'ADMIN_RESELLER_ENABLED' : 'ADMIN_RESELLER_DISABLED',
+        resource_id: resellerId,
+        summary: `Cuenta web ${acc.username} ${nextActive ? 'habilitada' : 'desactivada'}`
+      });
+      return res.json({ ok: true, auspex_reseller_id: resellerId, is_active: nextActive });
+    } catch (err) {
+      return sendSafeServerError(res, 'ADMIN_RESELLER_TOGGLE', err);
+    }
+  });
+
+  app.post('/api/admin/resellers/:resellerId/topup', requireAdmin, async (req, res) => {
+    try {
+      const { resellerId } = req.params;
+      if (!AUSPEX_ENTITY_ID_RE.test(resellerId)) {
+        return res.status(400).json({ ok: false, error: 'resellerId inválido.' });
+      }
+      const amountUsd = Number(req.body?.amount_usd);
+      if (!Number.isFinite(amountUsd) || amountUsd < 1 || amountUsd > 10000) {
+        return res.status(400).json({ ok: false, error: 'amount_usd debe estar entre 1 y 10000.' });
+      }
+      const amountUsdCents = Math.round(amountUsd * 100);
+      const amountMilles = Math.round(amountUsd * 1000);
+      if (amountUsdCents > 10000 && req.body?.confirm_high_amount !== true) {
+        return res.status(409).json({
+          ok: false,
+          code: 'HIGH_AMOUNT_CONFIRMATION_REQUIRED',
+          error: `Recarga directa > $100 USD ($${amountUsd.toFixed(2)}). Requiere confirm_high_amount: true.`
+        });
+      }
+      const ref = typeof req.body?.external_receipt_ref === 'string' && req.body.external_receipt_ref.trim()
+        ? req.body.external_receipt_ref.trim().slice(0, 128)
+        : `ADM-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+      const actor = getAuditActor(req);
+      const result = await auspexClient.topupReseller(resellerId, {
+        amount_usd_cents: amountUsdCents,
+        amount_milles: amountMilles,
+        provider: 'MANUAL_ADMIN',
+        external_receipt_ref: ref,
+        approved_by: actor,
+        idempotency_key: `adm-topup:${ref}`
+      });
+      auditLog.record({
+        actor,
+        ip: getClientIp(req),
+        action: 'ADMIN_RESELLER_DIRECT_TOPUP',
+        resource_id: resellerId,
+        result: result.ok ? 'OK' : 'ERROR',
+        summary: `Abono directo $${amountUsd.toFixed(2)} USD (${(amountMilles / 1000).toFixed(3)} JCr) a ${resellerId} (ref=${ref})`
+      });
+      return res.status(result.status).json(result.data);
+    } catch (err) {
+      return handleAuspexError(res, 'ADMIN_RESELLER_TOPUP', err);
+    }
+  });
+
+  // Gestión de múltiples API Keys v2 (SHA-256 hashed en DB, token completo mostrado una sola vez)
+  app.get('/api/admin/api-keys-v2', requireAdmin, async (_req, res) => {
+    try {
+      const rows = await database.query(`
+        SELECT key_id, name, auspex_reseller_id, role, key_prefix, daily_limit, is_active, created_at_ms, last_used_at_ms, revoked_at_ms
+        FROM reseller_api_keys_v2
+        ORDER BY created_at_ms DESC
+      `);
+      return res.json({ ok: true, keys: rows.rows || [] });
+    } catch (err) {
+      return sendSafeServerError(res, 'ADMIN_API_KEYS_V2_LIST', err);
+    }
+  });
+
+  app.post('/api/admin/api-keys-v2', requireAdmin, async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const name = typeof body.name === 'string' && body.name.trim()
+        ? body.name.trim().slice(0, 64)
+        : `API Key v2 ${new Date().toISOString().slice(0, 10)}`;
+      const resellerId = typeof body.auspex_reseller_id === 'string' && body.auspex_reseller_id.trim()
+        ? body.auspex_reseller_id.trim()
+        : null;
+      if (resellerId && !AUSPEX_ENTITY_ID_RE.test(resellerId)) {
+        return res.status(400).json({ ok: false, error: 'auspex_reseller_id inválido.' });
+      }
+      const dailyLimit = Math.min(100000, Math.max(1, Number(body.daily_limit) || 500));
+      const rawToken = `joif_res2_${crypto.randomBytes(24).toString('hex')}`;
+      const keyPrefix = `${rawToken.slice(0, 18)}…`;
+      const keyHash = sha256Hex(rawToken);
+      const keyId = `rkv2_${crypto.randomBytes(6).toString('hex')}`;
+      const now = Date.now();
+
+      await database.query(`
+        INSERT INTO reseller_api_keys_v2 (
+          key_id, name, auspex_reseller_id, role, key_prefix, key_hash, daily_limit, is_active, created_at_ms, last_used_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 0)
+      `, [keyId, name, resellerId, resellerId ? 'reseller' : 'admin', keyPrefix, keyHash, dailyLimit, now]);
+
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'API_KEY_V2_CREATED',
+        resource_id: keyId,
+        summary: `Generada API Key v2 "${name}" (${keyPrefix}) scope=${resellerId || 'global'}`
+      });
+
+      return res.status(201).json({
+        ok: true,
+        key: {
+          key_id: keyId,
+          name,
+          auspex_reseller_id: resellerId,
+          key_prefix: keyPrefix,
+          daily_limit: dailyLimit,
+          is_active: 1,
+          created_at_ms: now
+        },
+        api_key: rawToken
+      });
+    } catch (err) {
+      return sendSafeServerError(res, 'ADMIN_API_KEYS_V2_CREATE', err);
+    }
+  });
+
+  app.post('/api/admin/api-keys-v2/:keyId/toggle', requireAdmin, async (req, res) => {
+    try {
+      const { keyId } = req.params;
+      const cur = await database.query('SELECT is_active FROM reseller_api_keys_v2 WHERE key_id = ? LIMIT 1', [keyId]);
+      if (cur.rowCount === 0) return res.status(404).json({ ok: false, error: 'API Key v2 no encontrada.' });
+      const nextActive = Number(cur.rows[0].is_active) === 1 ? 0 : 1;
+      await database.query(
+        'UPDATE reseller_api_keys_v2 SET is_active = ?, revoked_at_ms = ? WHERE key_id = ?',
+        [nextActive, nextActive ? null : Date.now(), keyId]
+      );
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: nextActive ? 'API_KEY_V2_ENABLED' : 'API_KEY_V2_REVOKED',
+        resource_id: keyId,
+        summary: `API Key v2 ${keyId} ${nextActive ? 'reactivada' : 'revocada'}`
+      });
+      return res.json({ ok: true, key_id: keyId, is_active: nextActive });
+    } catch (err) {
+      return sendSafeServerError(res, 'ADMIN_API_KEYS_V2_TOGGLE', err);
+    }
+  });
+
+  app.delete('/api/admin/api-keys-v2/:keyId', requireAdmin, async (req, res) => {
+    try {
+      const { keyId } = req.params;
+      await database.query('DELETE FROM reseller_api_keys_v2 WHERE key_id = ?', [keyId]);
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'API_KEY_V2_DELETED',
+        resource_id: keyId,
+        summary: `Eliminada API Key v2 ${keyId}`
+      });
+      return res.json({ ok: true });
+    } catch (err) {
+      return sendSafeServerError(res, 'ADMIN_API_KEYS_V2_DELETE', err);
+    }
+  });
+
+  // =========================================================================
+  // FASE 2: PORTAL WEB SCOPED DE REVENDEDORES (/api/reseller/*)
+  // Aislamiento estricto por req.auth.auspex_reseller_id (nunca por body/query)
+  // =========================================================================
+  const resolveDelegateKeyForReseller = async (auspexResellerId) => {
+    const rowRes = await database.query(
+      'SELECT auspex_delegate_key_enc FROM reseller_accounts WHERE auspex_reseller_id = ? LIMIT 1',
+      [auspexResellerId]
+    );
+    const enc = rowRes.rows[0]?.auspex_delegate_key_enc;
+    if (!enc) return null;
+    const encMaster = await getDelegateEncSecret();
+    return decryptDelegateSecret(enc, encMaster);
+  };
+
+  const buildPricingTiers = () => ([7, 15, 30, 90, 365]).map((days) => ({
+    days,
+    base_milles: calculateSeatPriceMilles({ days, maxConnections: 1 }),
+    extra_conn_milles: 800
+  }));
+
+  app.get('/api/reseller/dashboard', requireSession(['master', 'reseller']), async (req, res) => {
+    try {
+      const rid = req.auth.auspex_reseller_id;
+      const [summaryRes, usersRes, topupRes] = await Promise.all([
+        auspexClient.getReseller(rid),
+        auspexClient.listUsers({ reseller_id: rid, page: 1, limit: 100 }),
+        database.query(
+          'SELECT request_id, amount_usd_cents, amount_milles, provider, external_receipt_ref, status, review_note, created_at_ms, reviewed_at_ms FROM topup_requests WHERE auspex_reseller_id = ? ORDER BY created_at_ms DESC LIMIT 30',
+          [rid]
+        )
+      ]);
+      if (!summaryRes.ok) return res.status(summaryRes.status).json(summaryRes.data);
+
+      const rawUsers = Array.isArray(usersRes.data?.users) ? usersRes.data.users : [];
+      const scopedUsers = rawUsers.filter((u) => u.reseller_id === rid);
+      const activeSeatsCount = scopedUsers.filter((u) => u.status === 'ACTIVE' || u.status === 'PENDING_ACTIVATION').length;
+
+      return res.json({
+        ok: true,
+        reseller: summaryRes.data.reseller,
+        ledger: summaryRes.data.ledger || [],
+        traffic_light: summaryRes.data.traffic_light || null,
+        users: scopedUsers,
+        active_seats_count: activeSeatsCount,
+        topup_requests: topupRes.rows || [],
+        pricing_tiers: buildPricingTiers(),
+        extra_conn_milles: 800,
+        daily_refund_cap: 5,
+        chytapay_enabled: isChytapayEnabled()
+      });
+    } catch (err) {
+      return handleAuspexError(res, 'RESELLER_DASHBOARD', err);
+    }
+  });
+
+  app.post('/api/reseller/users', requireSession(['master', 'reseller']), async (req, res) => {
+    try {
+      const rid = req.auth.auspex_reseller_id;
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const authMode = String(body.auth_mode || 'VIP_SEAT').trim().toUpperCase();
+      const isTrial = body.is_trial === true;
+      const days = isTrial ? 1 : Number(body.days || 30);
+      const maxConnections = isTrial ? 1 : Number(body.max_connections || 1);
+
+      if (!Number.isInteger(days) || days < 1 || days > 365) {
+        return res.status(400).json({ ok: false, error: 'days debe ser un entero entre 1 y 365.' });
+      }
+      if (!Number.isInteger(maxConnections) || maxConnections < 1 || maxConnections > 10) {
+        return res.status(400).json({ ok: false, error: 'max_connections debe ser un entero entre 1 y 10.' });
+      }
+
+      const alias = typeof body.alias === 'string' && body.alias.trim() ? body.alias.trim().slice(0, 64) : undefined;
+      const idemKey = (typeof req.headers['x-idempotency-key'] === 'string' && req.headers['x-idempotency-key'].trim().length >= 8)
+        ? req.headers['x-idempotency-key'].trim()
+        : `web_${crypto.randomBytes(10).toString('hex')}`;
+
+      if (authMode === 'USERPASS') {
+        const username = typeof body.username === 'string' ? body.username.trim() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        if (!/^[a-zA-Z0-9_]{3,24}$/.test(username) || password.length < 4 || password.length > 64 || /[\r\n\0:]/.test(password)) {
+          return res.status(400).json({ ok: false, error: 'username (3-24 alfanuméricos) y password (4-64) válidos son requeridos.' });
+        }
+        const summaryRes = await auspexClient.getReseller(rid);
+        if (!summaryRes.ok) return res.status(summaryRes.status).json(summaryRes.data);
+        const priceMilles = calculateSeatPriceMilles({ days, maxConnections, isTrial });
+        const balanceMilles = Number(summaryRes.data?.reseller?.balance_milles || 0);
+        if (balanceMilles < priceMilles) {
+          return res.status(402).json({ ok: false, code: 'INSUFFICIENT_BALANCE', error: 'Saldo JCr insuficiente.' });
+        }
+        const created = await auspexClient.createUser({
+          auth_mode: 'USERPASS',
+          username,
+          password,
+          days,
+          max_connections: maxConnections,
+          reseller_id: rid,
+          ...(alias ? { alias } : {})
+        });
+        auditLog.record({
+          actor: getAuditActor(req),
+          ip: getClientIp(req),
+          action: 'RESELLER_USERPASS_CREATED',
+          resource_id: rid,
+          result: created.ok ? 'OK' : 'ERROR',
+          summary: `Revendedor ${req.auth.username} creó USERPASS ${username} (${days}d)`
+        });
+        return res.status(created.status).json(created.data);
+      }
+
+      const delegateKey = await resolveDelegateKeyForReseller(rid);
+      if (!delegateKey) {
+        return res.status(503).json({ ok: false, code: 'DELEGATE_KEY_MISSING', error: 'Falta credencial delegada de Auspex para este revendedor.' });
+      }
+      const out = await auspexClient.resellerV2Request(delegateKey, 'POST', '/api/v2/reseller/users', {
+        body: {
+          days,
+          max_connections: maxConnections,
+          is_trial: isTrial,
+          activation_mode: body.activation_mode === 'PREBOUND_HWID' ? 'PREBOUND_HWID' : 'CLAIM_ANY_HWID',
+          ...(typeof body.hwid === 'string' && body.hwid.trim() ? { hwid: body.hwid.trim() } : {}),
+          ...(alias ? { alias } : {})
+        },
+        headers: { 'X-Idempotency-Key': idemKey }
+      });
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: isTrial ? 'RESELLER_TRIAL_CREATED' : 'RESELLER_SEAT_CREATED',
+        resource_id: rid,
+        result: out.ok ? 'OK' : 'ERROR',
+        summary: `Revendedor ${req.auth.username} aprovisionó asiento (${days}d, ${maxConnections} conn)`
+      });
+      return res.status(out.status).json(out.data);
+    } catch (err) {
+      return handleAuspexError(res, 'RESELLER_USER_CREATE', err);
+    }
+  });
+
+  app.post('/api/reseller/users/:userId/renew', requireSession(['master', 'reseller']), async (req, res) => {
+    try {
+      const rid = req.auth.auspex_reseller_id;
+      const { userId } = req.params;
+      if (!AUSPEX_ENTITY_ID_RE.test(userId)) {
+        return res.status(400).json({ ok: false, error: 'userId inválido.' });
+      }
+      const days = Number(req.body?.days || 30);
+      if (!Number.isInteger(days) || days < 1 || days > 365) {
+        return res.status(400).json({ ok: false, error: 'days debe ser un entero entre 1 y 365.' });
+      }
+      const delegateKey = await resolveDelegateKeyForReseller(rid);
+      if (!delegateKey) {
+        return res.status(503).json({ ok: false, code: 'DELEGATE_KEY_MISSING', error: 'Falta credencial delegada de Auspex.' });
+      }
+      const idemKey = `ren_${crypto.randomBytes(10).toString('hex')}`;
+      const out = await auspexClient.resellerV2Request(delegateKey, 'POST', `/api/v2/reseller/users/${encodeURIComponent(userId)}/renew`, {
+        body: { days },
+        headers: { 'X-Idempotency-Key': idemKey }
+      });
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'RESELLER_SEAT_RENEWED',
+        resource_id: userId,
+        result: out.ok ? 'OK' : 'ERROR',
+        summary: `Revendedor ${req.auth.username} renovó ${userId} +${days}d`
+      });
+      return res.status(out.status).json(out.data);
+    } catch (err) {
+      return handleAuspexError(res, 'RESELLER_USER_RENEW', err);
+    }
+  });
+
+  app.post('/api/reseller/users/:userId/refund', requireSession(['master', 'reseller']), async (req, res) => {
+    try {
+      const rid = req.auth.auspex_reseller_id;
+      const { userId } = req.params;
+      if (!AUSPEX_ENTITY_ID_RE.test(userId)) {
+        return res.status(400).json({ ok: false, error: 'userId inválido.' });
+      }
+      const delegateKey = await resolveDelegateKeyForReseller(rid);
+      if (!delegateKey) {
+        return res.status(503).json({ ok: false, code: 'DELEGATE_KEY_MISSING', error: 'Falta credencial delegada de Auspex.' });
+      }
+      const idemKey = `ref_${crypto.randomBytes(10).toString('hex')}`;
+      const out = await auspexClient.resellerV2Request(delegateKey, 'POST', `/api/v2/reseller/users/${encodeURIComponent(userId)}/revoke-if-pending`, {
+        body: {},
+        headers: { 'X-Idempotency-Key': idemKey }
+      });
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'RESELLER_SEAT_REFUNDED',
+        resource_id: userId,
+        result: out.ok ? 'OK' : 'ERROR',
+        summary: `Revendedor ${req.auth.username} solicitó reembolso <24h de ${userId}`
+      });
+      return res.status(out.status).json(out.data);
+    } catch (err) {
+      return handleAuspexError(res, 'RESELLER_USER_REFUND', err);
+    }
+  });
+
+  app.post('/api/reseller/topup-requests', requireSession(['master', 'reseller']), async (req, res) => {
+    try {
+      const rid = req.auth.auspex_reseller_id;
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const amountUsd = Number(body.amount_usd);
+      const receiptRef = typeof body.external_receipt_ref === 'string' ? body.external_receipt_ref.trim().slice(0, 128) : '';
+      const provider = typeof body.provider === 'string' && body.provider.trim()
+        ? body.provider.trim().toUpperCase().slice(0, 32)
+        : 'MANUAL';
+      const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim().slice(0, 250) : null;
+
+      if (!Number.isFinite(amountUsd) || amountUsd < 1 || amountUsd > 10000) {
+        return res.status(400).json({ ok: false, error: 'amount_usd debe estar entre $1 y $10,000 USD.' });
+      }
+      if (!receiptRef || receiptRef.length < 4) {
+        return res.status(400).json({ ok: false, error: 'external_receipt_ref (comprobante/referencia único) obligatorio.' });
+      }
+
+      const amountUsdCents = Math.round(amountUsd * 100);
+      const amountMilles = Math.round(amountUsd * 1000);
+      const requestId = `treq_${crypto.randomBytes(6).toString('hex')}`;
+      const now = Date.now();
+
+      try {
+        await database.query(`
+          INSERT INTO topup_requests (
+            request_id, account_id, auspex_reseller_id, amount_usd_cents, amount_milles,
+            provider, external_receipt_ref, note, status, created_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_REVIEW', ?)
+        `, [requestId, req.auth.account_id, rid, amountUsdCents, amountMilles, provider, receiptRef, note, now]);
+      } catch (dbErr) {
+        if (String(dbErr?.message || '').includes('UNIQUE')) {
+          return res.status(409).json({
+            ok: false,
+            code: 'DUPLICATE_RECEIPT',
+            error: 'El comprobante external_receipt_ref ya fue enviado anteriormente.'
+          });
+        }
+        throw dbErr;
+      }
+
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'RESELLER_TOPUP_REQUESTED',
+        resource_id: requestId,
+        summary: `Solicitud recarga manual $${amountUsd.toFixed(2)} USD (${(amountMilles / 1000).toFixed(3)} JCr, ref=${receiptRef})`
+      });
+      auditLog.sendTelegramForensicAlert(
+        `💳 Nueva Solicitud de Recarga Manual\nRevendedor: ${req.auth.username} (${rid})\nMonto: $${amountUsd.toFixed(2)} USD (${(amountMilles / 1000).toFixed(3)} JCr)\nMétodo: ${provider}\nComprobante: ${receiptRef}${amountUsd > 100 ? '\n⚠️ Monto > $100 USD (requiere doble confirmación)' : ''}`
+      ).catch(() => {});
+
+      return res.status(201).json({
+        ok: true,
+        request: {
+          request_id: requestId,
+          auspex_reseller_id: rid,
+          amount_usd_cents: amountUsdCents,
+          amount_milles: amountMilles,
+          provider,
+          external_receipt_ref: receiptRef,
+          status: 'PENDING_REVIEW',
+          created_at_ms: now
+        }
+      });
+    } catch (err) {
+      return sendSafeServerError(res, 'RESELLER_TOPUP_REQUEST', err);
+    }
+  });
+
+  app.post('/api/reseller/topup-chytapay', requireSession(['master', 'reseller']), async (req, res) => {
+    try {
+      if (!isChytapayEnabled()) {
+        return res.status(503).json({
+          ok: false,
+          code: 'CHYTAPAY_DISABLED',
+          error: 'Checkout ChytaPay desactivado hasta configurar CHYTAPAY_ENABLED=true y CHYTAPAY_WEBHOOK_SECRET.'
+        });
+      }
+      const rid = req.auth.auspex_reseller_id;
+      const amountUsd = Number(req.body?.amount_usd);
+      if (!Number.isFinite(amountUsd) || amountUsd < 1 || amountUsd > 500) {
+        return res.status(400).json({ ok: false, error: 'amount_usd debe estar entre $1 y $500 USD.' });
+      }
+      const orderId = `chy_res_${crypto.randomBytes(8).toString('hex')}`;
+      const expectedCents = Math.round(amountUsd * 100);
+      await database.query(`
+        INSERT INTO payment_orders (order_id, subscription_id, plan_id, days, expected_amount_cents, currency, status, created_at_ms)
+        VALUES (?, ?, NULL, 1, ?, 'USD', 'PENDING', ?)
+      `, [orderId, `reseller_topup:${rid}`, expectedCents, Date.now()]);
+
+      auditLog.record({
+        actor: getAuditActor(req),
+        ip: getClientIp(req),
+        action: 'RESELLER_CHYTAPAY_ORDER_CREATED',
+        resource_id: orderId,
+        summary: `Orden ChytaPay $${amountUsd.toFixed(2)} USD creada para ${rid}`
+      });
+
+      return res.status(201).json({
+        ok: true,
+        order_id: orderId,
+        subscription_id: `reseller_topup:${rid}`,
+        amount_usd: amountUsd,
+        amount_cents: expectedCents,
+        currency: 'USD',
+        amount_milles: Math.round(amountUsd * 1000)
+      });
+    } catch (err) {
+      return sendSafeServerError(res, 'RESELLER_CHYTAPAY_ORDER', err);
+    }
+  });
+
+  app.post('/api/reseller/sub-resellers', requireSession(['master']), async (req, res) => {
+    try {
+      const rid = req.auth.auspex_reseller_id;
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const delegateKey = await resolveDelegateKeyForReseller(rid);
+      if (!delegateKey) {
+        return res.status(503).json({ ok: false, code: 'DELEGATE_KEY_MISSING', error: 'Falta credencial delegada de Auspex.' });
+      }
+      const out = await auspexClient.resellerV2Request(delegateKey, 'POST', '/api/v2/reseller/sub-resellers', {
+        body: {
+          name: typeof body.name === 'string' ? body.name.trim().slice(0, 64) : '',
+          max_active_seats: Number(body.max_active_seats) || 25,
+          daily_trial_limit: Number(body.daily_trial_limit ?? 2)
+        }
+      });
+      return res.status(out.status).json(out.data);
+    } catch (err) {
+      return handleAuspexError(res, 'RESELLER_SUB_CREATE', err);
+    }
+  });
+
+  app.post('/api/reseller/sub-resellers/:subId/transfer-balance', requireSession(['master']), async (req, res) => {
+    try {
+      const rid = req.auth.auspex_reseller_id;
+      const { subId } = req.params;
+      if (!AUSPEX_ENTITY_ID_RE.test(subId)) {
+        return res.status(400).json({ ok: false, error: 'subId inválido.' });
+      }
+      const amountJcr = Number(req.body?.amount_jcr);
+      const amountMilles = Number.isInteger(Number(req.body?.amount_milles)) && Number(req.body?.amount_milles) > 0
+        ? Number(req.body.amount_milles)
+        : Math.round((Number.isFinite(amountJcr) ? amountJcr : 0) * 1000);
+      if (!Number.isInteger(amountMilles) || amountMilles <= 0) {
+        return res.status(400).json({ ok: false, error: 'amount_jcr / amount_milles inválido (> 0).' });
+      }
+      const delegateKey = await resolveDelegateKeyForReseller(rid);
+      if (!delegateKey) {
+        return res.status(503).json({ ok: false, code: 'DELEGATE_KEY_MISSING', error: 'Falta credencial delegada de Auspex.' });
+      }
+      const idemKey = `trf_${crypto.randomBytes(10).toString('hex')}`;
+      const out = await auspexClient.resellerV2Request(delegateKey, 'POST', `/api/v2/reseller/sub-resellers/${encodeURIComponent(subId)}/transfer-balance`, {
+        body: { amount_milles: amountMilles, idempotency_key: idemKey },
+        headers: { 'X-Idempotency-Key': idemKey }
+      });
+      return res.status(out.status).json(out.data);
+    } catch (err) {
+      return handleAuspexError(res, 'RESELLER_SUB_TRANSFER', err);
+    }
+  });
+
+  // =========================================================================
+  // API v2 EXTERNA DE REVENDEDORES CON API KEYS V2 (joif_res2_* SHA-256)
+  // =========================================================================
+  app.use('/api/v2/reseller', resellerApiLimiter);
+
+  app.get('/api/v2/reseller/me', requireResellerAuthV2, async (req, res) => {
+    try {
+      const rid = req.resellerKeyV2.auspex_reseller_id;
+      if (!rid) {
+        return res.json({ ok: true, key_id: req.resellerKeyV2.key_id, scope: 'global' });
+      }
+      const out = await auspexClient.getReseller(rid);
+      return res.status(out.status).json(out.data);
+    } catch (err) {
+      return handleAuspexError(res, 'RESELLER_V2_ME', err);
+    }
+  });
+
+  app.post('/api/v2/reseller/users', requireResellerAuthV2, async (req, res) => {
+    try {
+      const rid = req.resellerKeyV2.auspex_reseller_id;
+      if (!rid) {
+        return res.status(400).json({ ok: false, error: 'Esta API Key v2 no está vinculada a un auspex_reseller_id.' });
+      }
+      const delegateKey = await resolveDelegateKeyForReseller(rid);
+      if (!delegateKey) {
+        return res.status(503).json({ ok: false, code: 'DELEGATE_KEY_MISSING', error: 'Falta credencial delegada del revendedor.' });
+      }
+      const idemKey = (typeof req.headers['x-idempotency-key'] === 'string' && req.headers['x-idempotency-key'].trim().length >= 8)
+        ? req.headers['x-idempotency-key'].trim()
+        : `v2_${crypto.randomBytes(10).toString('hex')}`;
+      const out = await auspexClient.resellerV2Request(delegateKey, 'POST', '/api/v2/reseller/users', {
+        body: req.body || {},
+        headers: { 'X-Idempotency-Key': idemKey }
+      });
+      return res.status(out.status).json(out.data);
+    } catch (err) {
+      return handleAuspexError(res, 'RESELLER_V2_CREATE_USER', err);
     }
   });
 
@@ -3683,6 +5779,7 @@ if (require.main === module) {
 
 module.exports = {
   createApp,
+  createRateLimiter,
   AntibotChallengeCache,
   TelegramService,
   getClientIpFromRequest,

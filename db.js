@@ -3,20 +3,23 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const { promisify } = require('node:util');
 const sqlite3 = require('sqlite3').verbose();
 
+const scryptAsync = promisify(crypto.scrypt);
 const SCRYPT_KEYLEN = 64;
+const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 };
 
-function hashAdminPassword(password) {
+async function hashAdminPassword(password) {
   if (typeof password !== 'string' || password.length < 8) {
     throw new Error('La contraseña de administrador debe tener al menos 8 caracteres.');
   }
   const saltHex = crypto.randomBytes(16).toString('hex');
-  const hashHex = crypto.scryptSync(password, saltHex, SCRYPT_KEYLEN).toString('hex');
-  return `scrypt$${saltHex}$${hashHex}`;
+  const derived = await scryptAsync(password, saltHex, SCRYPT_KEYLEN, SCRYPT_PARAMS);
+  return `scrypt$${saltHex}$${derived.toString('hex')}`;
 }
 
-function verifyAdminPassword(password, storedHash) {
+async function verifyAdminPassword(password, storedHash) {
   if (typeof password !== 'string' || typeof storedHash !== 'string') return false;
   const parts = storedHash.split('$');
   if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
@@ -24,7 +27,7 @@ function verifyAdminPassword(password, storedHash) {
   if (!saltHex || !hashHex || hashHex.length % 2 !== 0) return false;
   try {
     const expectedBuf = Buffer.from(hashHex, 'hex');
-    const derivedBuf = crypto.scryptSync(password, saltHex, expectedBuf.length);
+    const derivedBuf = await scryptAsync(password, saltHex, expectedBuf.length, SCRYPT_PARAMS);
     if (derivedBuf.length !== expectedBuf.length) return false;
     return crypto.timingSafeEqual(derivedBuf, expectedBuf);
   } catch {
@@ -144,8 +147,28 @@ function createDatabase(options = {}) {
         event_id TEXT NOT NULL,
         status TEXT NOT NULL,
         payload_hash TEXT NOT NULL,
+        updated_at_ms INTEGER,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (provider, event_id)
+      );
+    `);
+
+    const whCols = await query('PRAGMA table_info(webhook_events)');
+    const hasWhUpdatedAt = Array.isArray(whCols.rows) && whCols.rows.some((c) => c.name === 'updated_at_ms');
+    if (!hasWhUpdatedAt) {
+      await query('ALTER TABLE webhook_events ADD COLUMN updated_at_ms INTEGER');
+    }
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS payment_orders (
+        order_id TEXT PRIMARY KEY,
+        subscription_id TEXT NOT NULL,
+        plan_id INTEGER,
+        days INTEGER NOT NULL,
+        expected_amount_cents INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        created_at_ms INTEGER NOT NULL
       );
     `);
 
@@ -163,6 +186,62 @@ function createDatabase(options = {}) {
       );
     `);
 
+    await query(`
+      CREATE TABLE IF NOT EXISTS reseller_accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE NOT NULL,
+        display_name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'reseller',
+        auspex_reseller_id TEXT UNIQUE NOT NULL,
+        parent_reseller_id TEXT,
+        auspex_delegate_key_enc TEXT,
+        tokens_valid_after_ms INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+    `);
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS topup_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        request_id TEXT UNIQUE NOT NULL,
+        account_id INTEGER,
+        auspex_reseller_id TEXT NOT NULL,
+        amount_usd_cents INTEGER NOT NULL,
+        amount_milles INTEGER NOT NULL,
+        provider TEXT NOT NULL DEFAULT 'MANUAL',
+        external_receipt_ref TEXT UNIQUE NOT NULL,
+        note TEXT,
+        status TEXT NOT NULL DEFAULT 'PENDING_REVIEW',
+        reviewed_by TEXT,
+        review_note TEXT,
+        auspex_topup_id TEXT,
+        created_at_ms INTEGER NOT NULL,
+        reviewed_at_ms INTEGER
+      );
+    `);
+    await query('CREATE INDEX IF NOT EXISTS idx_topup_requests_reseller_status ON topup_requests (auspex_reseller_id, status, created_at_ms)');
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS reseller_api_keys_v2 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        key_id TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        auspex_reseller_id TEXT,
+        role TEXT NOT NULL DEFAULT 'reseller',
+        key_prefix TEXT NOT NULL,
+        key_hash TEXT UNIQUE NOT NULL,
+        daily_limit INTEGER NOT NULL DEFAULT 500,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at_ms INTEGER NOT NULL,
+        last_used_at_ms INTEGER NOT NULL DEFAULT 0,
+        revoked_at_ms INTEGER
+      );
+    `);
+    await query('CREATE INDEX IF NOT EXISTS idx_rkey_v2_reseller ON reseller_api_keys_v2 (auspex_reseller_id, is_active)');
+
     // Sembrar API Key por defecto si no existe
     const keysCount = await query("SELECT COUNT(*) as count FROM api_keys");
     if (!keysCount.rows[0]?.count) {
@@ -174,7 +253,7 @@ function createDatabase(options = {}) {
     const initialAdminPassword = options.adminPassword || process.env.ADMIN_PASSWORD;
     const existingAdminHash = await query("SELECT value FROM admin_config WHERE key = 'admin_password_hash'");
     if (existingAdminHash.rowCount === 0 && typeof initialAdminPassword === 'string' && initialAdminPassword.length >= 8) {
-      const hashed = hashAdminPassword(initialAdminPassword);
+      const hashed = await hashAdminPassword(initialAdminPassword);
       await query("INSERT INTO admin_config (key, value) VALUES ('admin_password_hash', ?)", [hashed]);
       await query("DELETE FROM admin_config WHERE key = 'admin_password'");
     }
@@ -203,7 +282,8 @@ function createDatabase(options = {}) {
       { key: 'telegram_bot_token', value: '' },
       { key: 'telegram_group_id', value: '' },
       { key: 'telegram_group_link', value: '' },
-      { key: 'telegram_bot_username', value: '' }
+      { key: 'telegram_bot_username', value: '' },
+      { key: 'legacy_reseller_v1_enabled', value: 'true' }
     ];
 
     for (const item of defaultConfigs) {
@@ -228,8 +308,13 @@ function createDatabase(options = {}) {
   };
 }
 
+function sha256Hex(value) {
+  return crypto.createHash('sha256').update(String(value ?? ''), 'utf8').digest('hex');
+}
+
 module.exports = {
   createDatabase,
   hashAdminPassword,
-  verifyAdminPassword
+  verifyAdminPassword,
+  sha256Hex
 };

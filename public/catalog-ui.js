@@ -202,9 +202,15 @@
     }
   }
 
-  function getToken() {
-    if (typeof window.getAdminToken === 'function') return window.getAdminToken();
-    return localStorage.getItem('mivpn_admin_token') || '';
+  function getCsrfToken() {
+    if (typeof window.getAdminCsrfToken === 'function') return window.getAdminCsrfToken();
+    const m = document.cookie.match(/(?:^|;\s*)joif_csrf=([^;]+)/);
+    if (!m) return '';
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return m[1];
+    }
   }
 
   function deepClone(obj) {
@@ -412,14 +418,15 @@
   // PETICIONES AUTENTICADAS AL BACKEND DE CENTRAL-PORTAL
   // =========================================================================
   async function apiJson(url, options = {}) {
-    const token = getToken();
+    const method = String(options.method || 'GET').toUpperCase();
+    const csrfToken = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' ? getCsrfToken() : '';
     const headers = {
       Accept: 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
       ...(options.headers || {})
     };
-    const res = await fetch(url, { ...options, headers });
+    const res = await fetch(url, { ...options, headers, credentials: 'same-origin' });
     if (res.status === 401 || res.status === 403) {
       if (typeof window.adminLogout === 'function' && url.startsWith('/api/admin/')) {
         // Solo cerrar sesión si el error es del propio portal y no un 403 upstream de read-only
@@ -2485,7 +2492,9 @@
       });
       const xhr = new XMLHttpRequest();
       xhr.open('PUT', `/api/admin/catalog/apk?${qs.toString()}`, true);
-      xhr.setRequestHeader('Authorization', `Bearer ${getToken()}`);
+      xhr.withCredentials = true;
+      const csrfToken = getCsrfToken();
+      if (csrfToken) xhr.setRequestHeader('X-CSRF-Token', csrfToken);
       xhr.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
 
       xhr.upload.onprogress = (ev) => {

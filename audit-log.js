@@ -98,13 +98,44 @@ function createAuditLog(options = {}) {
     recentEvents = [];
   }
 
+  // Hidratación de hash-chain desde audit-log.history.jsonl para encadenar SHA-256 sin romper historial previo
+  const GENESIS_HASH = '0'.repeat(64);
+  let lastSeq = 0;
+  let lastChainHash = GENESIS_HASH;
+  try {
+    if (fs.existsSync(historyPath)) {
+      const lines = fs.readFileSync(historyPath, 'utf8')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length > 0) {
+        const tail = JSON.parse(lines[lines.length - 1]);
+        if (tail && typeof tail.entry_hash === 'string' && /^[a-f0-9]{64}$/i.test(tail.entry_hash)) {
+          lastChainHash = tail.entry_hash;
+          lastSeq = Number.isInteger(tail.seq) && tail.seq > 0 ? tail.seq : lines.length;
+        } else {
+          lastSeq = lines.length;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[AUDIT-LOG] No se pudo hidratar hash-chain de historial:', err?.message || err);
+  }
+
+  const computeEntryHash = (prevHash, canonicalObj) => {
+    return crypto
+      .createHash('sha256')
+      .update(`${prevHash}|${JSON.stringify(canonicalObj)}`)
+      .digest('hex');
+  };
+
   // Cola secuencial para escrituras seguras sin condiciones de carrera
   let writeQueue = Promise.resolve();
 
   const rotateHistoryIfNeeded = async () => {
     try {
       const stat = await fsp.stat(historyPath).catch(() => null);
-      if (!stat || stat.size < maxHistoryBytes) return;
+      if (!stat || stat.size < maxHistoryBytes) return false;
 
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       const rotatedName = `audit-log.history.${stamp}.jsonl`;
@@ -118,16 +149,39 @@ function createAuditLog(options = {}) {
         const oldest = rotatedFiles.shift();
         await fsp.unlink(path.join(dirPath, oldest)).catch(() => {});
       }
+      lastSeq = 0;
+      lastChainHash = GENESIS_HASH;
+      return true;
     } catch (err) {
       console.warn('[AUDIT-LOG] Advertencia rotando historial:', err?.message || err);
+      return false;
     }
   };
 
   const persistEvent = async (event) => {
     await fsp.mkdir(dirPath, { recursive: true });
     await rotateHistoryIfNeeded();
-    // 1. Append histórico completo (NDJSON)
-    await fsp.appendFile(historyPath, `${JSON.stringify(event)}\n`, 'utf8');
+    const seq = lastSeq + 1;
+    const prevHash = lastChainHash;
+    const canonicalPayload = {
+      seq,
+      prev_hash: prevHash,
+      event_id: event.event_id,
+      timestamp: event.timestamp,
+      actor: event.actor,
+      ip: event.ip,
+      action: event.action,
+      resource_id: event.resource_id,
+      summary: event.summary,
+      result: event.result
+    };
+    const entryHash = computeEntryHash(prevHash, canonicalPayload);
+    const chainedEvent = { ...canonicalPayload, entry_hash: entryHash };
+    lastSeq = seq;
+    lastChainHash = entryHash;
+
+    // 1. Append histórico completo encadenado por SHA-256 (NDJSON)
+    await fsp.appendFile(historyPath, `${JSON.stringify(chainedEvent)}\n`, 'utf8');
     // 2. Snapshot liviano JSON válido en audit-log.json (escritura atómica)
     const tmpPath = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     await fsp.writeFile(tmpPath, JSON.stringify(recentEvents, null, 2), 'utf8');
@@ -179,6 +233,35 @@ function createAuditLog(options = {}) {
 
   const flush = () => writeQueue;
 
+  const verifyHistoryChain = (targetHistoryPath = historyPath) => {
+    if (!fs.existsSync(targetHistoryPath)) {
+      return { valid: true, count: 0 };
+    }
+    const rawLines = fs.readFileSync(targetHistoryPath, 'utf8')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    let expectedPrev = GENESIS_HASH;
+    for (let idx = 0; idx < rawLines.length; idx++) {
+      let item;
+      try {
+        item = JSON.parse(rawLines[idx]);
+      } catch {
+        return { valid: false, count: idx, brokenAtSeq: idx + 1, reason: 'JSON_INVALIDO' };
+      }
+      if (item.seq !== idx + 1 || item.prev_hash !== expectedPrev) {
+        return { valid: false, count: idx, brokenAtSeq: idx + 1, reason: 'ENCADENAMIENTO_ROTO' };
+      }
+      const { entry_hash: storedHash, ...canonical } = item;
+      const expectedHash = computeEntryHash(expectedPrev, canonical);
+      if (storedHash !== expectedHash) {
+        return { valid: false, count: idx, brokenAtSeq: idx + 1, reason: 'HASH_ALTERADO' };
+      }
+      expectedPrev = storedHash;
+    }
+    return { valid: true, count: rawLines.length, headHash: expectedPrev };
+  };
+
   /**
    * Envía una alerta forense a Telegram de manera no bloqueante y tolerante a fallos.
    * Si no hay token o falla Telegram, registra warning sin romper la operación.
@@ -228,6 +311,7 @@ function createAuditLog(options = {}) {
     record,
     getRecent,
     flush,
+    verifyHistoryChain,
     sendTelegramForensicAlert
   };
 }
