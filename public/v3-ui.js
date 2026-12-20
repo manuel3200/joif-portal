@@ -1,0 +1,1145 @@
+(function (global) {
+  'use strict';
+
+  const state = {
+    fx: null,
+    readOnlyImpersonation: false,
+    impersonatedReseller: null,
+    logoBase64: '',
+    previewNodes: [
+      {
+        id: 'default',
+        name: 'Nodo demo (ar1.joif.net)',
+        direct_host: 'ar1.joif.net',
+        cloudfront_host: 'd123abc.cloudfront.net',
+        cloudflare_host: 'cf-ar1.joif.net',
+        ws_path: '/ws-joif'
+      }
+    ]
+  };
+
+  function createEl(tag, attrs, text) {
+    const el = document.createElement(tag);
+    if (attrs) {
+      Object.entries(attrs).forEach(([k, v]) => {
+        if (k === 'className') el.className = v;
+        else if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v === true ? '' : String(v));
+      });
+    }
+    if (text !== undefined) el.textContent = String(text);
+    return el;
+  }
+
+  function showToast(message, type) {
+    const container = document.getElementById('adminToastContainer');
+    if (!container) return;
+    const tone = type === 'error'
+      ? 'bg-rose-950/95 border-rose-500/40 text-rose-100'
+      : type === 'warning'
+        ? 'bg-amber-950/95 border-amber-500/40 text-amber-100'
+        : 'bg-emerald-950/95 border-emerald-500/40 text-emerald-100';
+    const toast = createEl('div', {
+      className: `pointer-events-auto rounded-xl px-4 py-3 border shadow-2xl text-xs font-semibold transition ${tone}`
+    }, message);
+    container.appendChild(toast);
+    setTimeout(() => {
+      toast.remove();
+    }, 3600);
+  }
+
+  function getCsrfToken() {
+    if (typeof global.getAdminCsrfToken === 'function') return global.getAdminCsrfToken();
+    const m = document.cookie.match(/(?:^|;\s*)joif_csrf=([^;]+)/);
+    if (!m) return '';
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return m[1];
+    }
+  }
+
+  async function fetchJson(url, opts) {
+    const method = String((opts && opts.method) || 'GET').toUpperCase();
+    const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+    const headers = { ...(opts && opts.headers ? opts.headers : {}) };
+    if (isMutating && !headers['X-CSRF-Token'] && !headers['x-csrf-token']) {
+      const csrfToken = getCsrfToken();
+      if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+    }
+    if (opts && opts.body && !headers['Content-Type']) {
+      headers['Content-Type'] = 'application/json';
+    }
+    const res = await fetch(url, { credentials: 'same-origin', ...opts, headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function applyI18n() {
+    if (!global.JoifI18n) return;
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      const key = el.getAttribute('data-i18n');
+      if (key) el.textContent = global.JoifI18n.t(key);
+    });
+  }
+
+  function updateFxDisplay(fx) {
+    if (fx) state.fx = fx;
+    const rateEl = document.getElementById('v3-fx-rate-text');
+    if (!rateEl || !state.fx || !global.JoifI18n) return;
+    const hhmm = global.JoifI18n.formatArgentinaTime(state.fx.updated_at_ms || Date.now());
+    const rateVal = Number(state.fx.rate_ars_per_usdt || 0);
+    const cur = global.JoifI18n.getCurrency();
+    const srcLabel = state.fx.is_manual ? 'Manual' : (state.fx.source || 'Binance');
+    const spreadTxt = state.fx.spread_pct ? ` +${Number(state.fx.spread_pct)}%` : '';
+    rateEl.textContent = cur === 'USDT'
+      ? `1 USDT ≈ $${rateVal.toLocaleString('es-AR')} ARS · ${srcLabel}${spreadTxt} (${hhmm})`
+      : `1 USDT = $${rateVal.toLocaleString('es-AR')} ARS · ${srcLabel}${spreadTxt} (${hhmm})`;
+  }
+
+  function openFxModal() {
+    const modal = document.getElementById('v3-fx-override-modal');
+    if (!modal) return;
+    const manualInput = document.getElementById('v3-fx-manual-input');
+    const spreadInput = document.getElementById('v3-fx-spread-input');
+    if (manualInput) manualInput.value = state.fx && state.fx.is_manual ? String(state.fx.rate_ars_per_usdt || '') : '';
+    if (spreadInput) spreadInput.value = state.fx && state.fx.spread_pct !== undefined ? String(state.fx.spread_pct) : '0';
+    modal.classList.remove('hidden');
+  }
+
+  function closeFxModal() {
+    const modal = document.getElementById('v3-fx-override-modal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function renderFxBar() {
+    const bar = document.getElementById('v3-fx-bar');
+    if (!bar) return;
+    const curBtn = document.getElementById('v3-currency-toggle');
+    const langBtn = document.getElementById('v3-lang-toggle');
+    const refreshBtn = document.getElementById('v3-fx-refresh-btn');
+    const overrideBtn = document.getElementById('v3-fx-override-btn');
+
+    if (curBtn && global.JoifI18n && !curBtn.dataset.v3Bound) {
+      curBtn.dataset.v3Bound = '1';
+      curBtn.textContent = global.JoifI18n.getCurrency() === 'ARS' ? '🇦🇷 ARS' : '💵 USDT';
+      curBtn.addEventListener('click', () => {
+        const next = global.JoifI18n.getCurrency() === 'ARS' ? 'USDT' : 'ARS';
+        global.JoifI18n.setCurrency(next);
+        curBtn.textContent = next === 'ARS' ? '🇦🇷 ARS' : '💵 USDT';
+        updateFxDisplay();
+        refreshTierPriceHints();
+      });
+    }
+
+    if (langBtn && global.JoifI18n && !langBtn.dataset.v3Bound) {
+      langBtn.dataset.v3Bound = '1';
+      langBtn.textContent = global.JoifI18n.getLang() === 'es' ? '🇪🇸 ES' : '🇺🇸 EN';
+      langBtn.addEventListener('click', () => {
+        const next = global.JoifI18n.getLang() === 'es' ? 'en' : 'es';
+        global.JoifI18n.setLang(next);
+        langBtn.textContent = next === 'es' ? '🇪🇸 ES' : '🇺🇸 EN';
+        applyI18n();
+      });
+    }
+
+    if (refreshBtn && !refreshBtn.dataset.v3Bound) {
+      refreshBtn.dataset.v3Bound = '1';
+      refreshBtn.addEventListener('click', async () => {
+        if (state.readOnlyImpersonation) {
+          showToast(global.JoifI18n ? global.JoifI18n.t('read_only_blocked') : 'Solo lectura', 'warning');
+          return;
+        }
+        refreshBtn.disabled = true;
+        try {
+          const fx = await fetchJson('/api/admin/fx/refresh', { method: 'POST' });
+          updateFxDisplay(fx);
+          showToast('Tasa FX actualizada desde Binance.', 'success');
+        } catch (err) {
+          showToast(err.message || 'No se pudo actualizar FX.', 'error');
+        } finally {
+          refreshBtn.disabled = false;
+        }
+      });
+    }
+
+    if (overrideBtn && !overrideBtn.dataset.v3Bound) {
+      overrideBtn.dataset.v3Bound = '1';
+      overrideBtn.addEventListener('click', () => {
+        if (state.readOnlyImpersonation) {
+          showToast(global.JoifI18n ? global.JoifI18n.t('read_only_blocked') : 'Solo lectura', 'warning');
+          return;
+        }
+        openFxModal();
+      });
+    }
+
+    const modalClose = document.getElementById('v3-fx-modal-close');
+    const modalCancel = document.getElementById('v3-fx-modal-cancel');
+    const clearBtn = document.getElementById('v3-fx-clear-override-btn');
+    const fxForm = document.getElementById('v3-fx-override-form');
+
+    if (modalClose && !modalClose.dataset.v3Bound) {
+      modalClose.dataset.v3Bound = '1';
+      modalClose.addEventListener('click', closeFxModal);
+    }
+    if (modalCancel && !modalCancel.dataset.v3Bound) {
+      modalCancel.dataset.v3Bound = '1';
+      modalCancel.addEventListener('click', closeFxModal);
+    }
+    if (clearBtn && !clearBtn.dataset.v3Bound) {
+      clearBtn.dataset.v3Bound = '1';
+      clearBtn.addEventListener('click', async () => {
+        try {
+          const spreadPct = Number(document.getElementById('v3-fx-spread-input')?.value || 0);
+          const fx = await fetchJson('/api/admin/fx/override', {
+            method: 'PUT',
+            body: JSON.stringify({ manual_override_ars: null, spread_pct: spreadPct })
+          });
+          updateFxDisplay(fx);
+          closeFxModal();
+          showToast('Override eliminado: usando tasa automática Binance.', 'success');
+        } catch (err) {
+          showToast(err.message || 'Error al limpiar override.', 'error');
+        }
+      });
+    }
+    if (fxForm && !fxForm.dataset.v3Bound) {
+      fxForm.dataset.v3Bound = '1';
+      fxForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const manualRaw = document.getElementById('v3-fx-manual-input')?.value.trim();
+        const spreadPct = Number(document.getElementById('v3-fx-spread-input')?.value || 0);
+        const manualOverrideArs = manualRaw ? Number(manualRaw) : null;
+        try {
+          const fx = await fetchJson('/api/admin/fx/override', {
+            method: 'PUT',
+            body: JSON.stringify({ manual_override_ars: manualOverrideArs, spread_pct: spreadPct })
+          });
+          updateFxDisplay(fx);
+          closeFxModal();
+          showToast('Cotización FX guardada.', 'success');
+        } catch (err) {
+          showToast(err.message || 'Error al guardar override FX.', 'error');
+        }
+      });
+    }
+
+    fetchJson('/api/fx/rate')
+      .then((fx) => updateFxDisplay(fx))
+      .catch(() => {});
+  }
+
+  // --- Impersonación solo lectura ---
+  function setImpersonationMode(reseller) {
+    state.readOnlyImpersonation = Boolean(reseller);
+    state.impersonatedReseller = reseller || null;
+    const banner = document.getElementById('v3-impersonate-banner');
+    const text = document.getElementById('v3-impersonate-text');
+    document.body.classList.toggle('v3-readonly-mode', state.readOnlyImpersonation);
+
+    if (banner) {
+      if (reseller) {
+        banner.classList.remove('hidden');
+        banner.classList.add('flex');
+      } else {
+        banner.classList.add('hidden');
+        banner.classList.remove('flex');
+      }
+    }
+    if (text && reseller) {
+      const label = global.JoifI18n ? global.JoifI18n.t('support_banner') : 'Modo soporte solo lectura viendo a';
+      const who = reseller.display_name || reseller.username || reseller.auspex_reseller_id || 'revendedor';
+      text.textContent = `${label}: ${who} (solo lectura)`;
+    }
+
+    document.querySelectorAll('[data-v3-write="true"]').forEach((btn) => {
+      btn.disabled = state.readOnlyImpersonation;
+      btn.classList.toggle('opacity-50', state.readOnlyImpersonation);
+      btn.classList.toggle('cursor-not-allowed', state.readOnlyImpersonation);
+    });
+  }
+
+  function bindImpersonationControls() {
+    const startBtn = document.getElementById('v3-impersonate-start-btn');
+    const exitBtn = document.getElementById('v3-impersonate-exit');
+
+    if (startBtn && !startBtn.dataset.v3Bound) {
+      startBtn.dataset.v3Bound = '1';
+      startBtn.addEventListener('click', async () => {
+        const resellerId = document.getElementById('v3-override-reseller-id')?.value.trim();
+        if (!resellerId) {
+          showToast('Ingresa un auspex_reseller_id o usuario.', 'warning');
+          return;
+        }
+        try {
+          const data = await fetchJson(`/api/admin/v3/impersonate/${encodeURIComponent(resellerId)}`, {
+            method: 'POST'
+          });
+          setImpersonationMode(data.reseller || { auspex_reseller_id: resellerId });
+          showToast('Vista soporte solo lectura activada.', 'info');
+        } catch (err) {
+          showToast(err.message || 'No se pudo iniciar vista de soporte.', 'error');
+        }
+      });
+    }
+
+    if (exitBtn && !exitBtn.dataset.v3Bound) {
+      exitBtn.dataset.v3Bound = '1';
+      exitBtn.addEventListener('click', () => {
+        setImpersonationMode(null);
+        showToast('Saliste del modo soporte solo lectura.', 'success');
+      });
+    }
+  }
+
+  // --- Banner Preview Aislado ---
+  const ALLOWED_BANNER_TAGS = new Set([
+    'div', 'h1', 'h2', 'h3', 'h4', 'p', 'span', 'b', 'strong', 'small', 'br', 'a', 'font'
+  ]);
+  const DANGEROUS_BANNER_BLOCK_RE =
+    /<(script|style|iframe|svg|math|object|embed|applet|template|textarea|title|noscript|noembed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+  const DANGEROUS_BANNER_OPEN_RE =
+    /<\/?(script|style|iframe|svg|math|object|embed|applet|template|textarea|title|noscript|noembed)\b[^>]*>?/gi;
+  const BANNER_ATTR_RE =
+    /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  const SAFE_BANNER_COLOR_RE = /^(?:#[0-9a-f]{3}|#[0-9a-f]{6}|#[0-9a-f]{8}|[a-z]{3,20})$/i;
+  const FORBIDDEN_BANNER_STYLE_RE =
+    /(?:expression\s*\(|url\s*\(|javascript\s*:|vbscript\s*:|data\s*:|@import|-moz-binding|behavior\s*:|binding\s*:)/i;
+
+  function sanitizeBannerHtmlLocal(raw) {
+    if (raw === null || raw === undefined) return '';
+    let html = String(raw)
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+      .trim()
+      .slice(0, 4096);
+    if (!html) return '';
+
+    for (let pass = 0; pass < 4; pass++) {
+      const prev = html;
+      html = html
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<!--[\s\S]*$/g, '')
+        .replace(DANGEROUS_BANNER_BLOCK_RE, '')
+        .replace(DANGEROUS_BANNER_OPEN_RE, '');
+
+      html = html.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>/g, (_m, slash, rawTag, rawAttrs) => {
+        const tag = rawTag.toLowerCase();
+        if (!ALLOWED_BANNER_TAGS.has(tag)) return '';
+        if (slash === '/') return tag === 'br' ? '' : `</${tag}>`;
+        if (tag === 'br') return '<br>';
+
+        const safeAttrs = [];
+        const seen = new Set();
+        BANNER_ATTR_RE.lastIndex = 0;
+        let match;
+        while ((match = BANNER_ATTR_RE.exec(rawAttrs || '')) !== null) {
+          const name = match[1].toLowerCase();
+          if (seen.has(name) || name.startsWith('on') || name === 'src' || name === 'srcdoc') continue;
+          const val = match[2] ?? match[3] ?? match[4] ?? '';
+
+          if (name === 'style') {
+            const safeStyle = String(val)
+              .replace(/\/\*[\s\S]*?\*\//g, '')
+              .replace(/["'<>\\]/g, '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 512);
+            if (safeStyle && !FORBIDDEN_BANNER_STYLE_RE.test(safeStyle)) {
+              seen.add('style');
+              safeAttrs.push(`style="${safeStyle}"`);
+            }
+          } else if (tag === 'a' && name === 'href') {
+            const trimmedHref = String(val).trim();
+            if (/^https:\/\//i.test(trimmedHref) && !/[\s"'<>`\\]/.test(trimmedHref)) {
+              try {
+                const parsed = new URL(trimmedHref);
+                if (parsed.protocol === 'https:' && parsed.hostname) {
+                  seen.add('href');
+                  safeAttrs.push(`href="${parsed.toString().slice(0, 512)}"`);
+                }
+              } catch {}
+            }
+          } else if (tag === 'font' && name === 'color') {
+            const c = String(val).trim();
+            if (SAFE_BANNER_COLOR_RE.test(c)) {
+              seen.add('color');
+              safeAttrs.push(`color="${c}"`);
+            }
+          }
+        }
+        return safeAttrs.length > 0 ? `<${tag} ${safeAttrs.join(' ')}>` : `<${tag}>`;
+      });
+
+      if (html === prev) break;
+    }
+    return html.replace(/<[a-zA-Z/][^>]*$/g, '').trim();
+  }
+
+  function sanitizeBannerHtml(raw) {
+    if (typeof global.sanitizeBannerHtmlClient === 'function') {
+      return global.sanitizeBannerHtmlClient(raw);
+    }
+    return sanitizeBannerHtmlLocal(raw);
+  }
+
+  function bindBannerPreview() {
+    const input = document.getElementById('v3-banner-html-input');
+    const frame = document.getElementById('v3-banner-preview-frame');
+    if (!input || !frame || input.dataset.v3Bound) return;
+    input.dataset.v3Bound = '1';
+    frame.setAttribute('sandbox', '');
+    const update = () => {
+      const cleanHtml = sanitizeBannerHtml(input.value);
+      frame.srcdoc = cleanHtml || '<p style="color:#94a3b8;font-family:sans-serif;font-size:12px;padding:12px;">Vista previa de banner (sandbox aislado)</p>';
+    };
+    input.addEventListener('input', update);
+    update();
+  }
+
+  // --- Macros & Preview Universal Payloads ---
+  function insertMacro(textareaId, macro) {
+    const el = document.getElementById(textareaId);
+    if (!el) return;
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? el.value.length;
+    el.value = el.value.slice(0, start) + macro + el.value.slice(end);
+    el.focus();
+    const pos = start + macro.length;
+    el.setSelectionRange(pos, pos);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function resolveUniversalPayloadPreview(template, node, bugHost) {
+    const hostVal = bugHost || node?.direct_host || node?.host || '';
+    return String(template || '')
+      .replace(/\[host\]/g, hostVal)
+      .replace(/\[path\]/g, node?.ws_path || '/')
+      .replace(/\[cloudfront\]/g, node?.cloudfront_host || '')
+      .replace(/\[cloudflare\]/g, node?.cloudflare_host || '')
+      .replace(/\[server_host\]/g, node?.direct_host || node?.host || '')
+      .replace(/\[crlf\]/g, '\r\n')
+      .replace(/\[split\]/g, '\n---SPLIT---\n')
+      .replace(/\[delay_split\]/g, '\n---DELAY_SPLIT---\n');
+  }
+
+  function populatePreviewNodes(nodes) {
+    const select = document.getElementById('methodPayloadPreviewNode');
+    if (!select) return;
+    const cleanNodes = Array.isArray(nodes) && nodes.length
+      ? nodes.map((n, idx) => ({
+        id: n.id || `node_${idx}`,
+        name: n.name || n.direct_host || n.host || `Nodo ${idx + 1}`,
+        direct_host: n.direct_host || n.host || n.server || '',
+        cloudfront_host: n.cloudfront_host || n.sni || '',
+        cloudflare_host: n.cloudflare_host || '',
+        ws_path: n.ws_path || '/'
+      }))
+      : state.previewNodes;
+    state.previewNodes = cleanNodes;
+    select.textContent = '';
+    cleanNodes.forEach((n) => {
+      const opt = createEl('option', { value: n.id }, `${n.name} (${n.direct_host || n.cloudfront_host || 'sin host'})`);
+      select.appendChild(opt);
+    });
+  }
+
+  function updateMethodPayloadPreview() {
+    const ta = document.getElementById('methodEditPayload');
+    const pre = document.getElementById('methodPayloadResolvedPreview');
+    const select = document.getElementById('methodPayloadPreviewNode');
+    const bugInput = document.getElementById('methodEditBugHost');
+    if (!ta || !pre) return;
+    const nodeId = select ? select.value : '';
+    const node = state.previewNodes.find((n) => n.id === nodeId) || state.previewNodes[0] || {};
+    const resolved = resolveUniversalPayloadPreview(ta.value, node, bugInput ? bugInput.value.trim() : '');
+    pre.textContent = resolved || 'Escribe un payload para ver cómo se resuelve por nodo.';
+  }
+
+  function bindMethodUniversalMacros() {
+    document.querySelectorAll('[data-v3-macro]').forEach((btn) => {
+      if (btn.dataset.v3Bound) return;
+      btn.dataset.v3Bound = '1';
+      btn.addEventListener('click', () => {
+        insertMacro('methodEditPayload', btn.getAttribute('data-v3-macro') || '');
+        updateMethodPayloadPreview();
+      });
+    });
+    const ta = document.getElementById('methodEditPayload');
+    const select = document.getElementById('methodPayloadPreviewNode');
+    const bugInput = document.getElementById('methodEditBugHost');
+    if (ta && !ta.dataset.v3PreviewBound) {
+      ta.dataset.v3PreviewBound = '1';
+      ta.addEventListener('input', updateMethodPayloadPreview);
+    }
+    if (select && !select.dataset.v3PreviewBound) {
+      select.dataset.v3PreviewBound = '1';
+      select.addEventListener('change', updateMethodPayloadPreview);
+    }
+    if (bugInput && !bugInput.dataset.v3PreviewBound) {
+      bugInput.dataset.v3PreviewBound = '1';
+      bugInput.addEventListener('input', updateMethodPayloadPreview);
+    }
+    updateMethodPayloadPreview();
+  }
+
+  // --- Theme Studio Propuesta 2 (snake_case) ---
+  function readThemeFromForm() {
+    return {
+      app_name: document.getElementById('v3-theme-app-name')?.value.trim() || 'Mi VPN Pro',
+      primary_color: document.getElementById('v3-theme-primary-color')?.value || '#00D4FF',
+      secondary_color: document.getElementById('v3-theme-secondary-color')?.value || '#0A1628',
+      background_color: document.getElementById('v3-theme-background-color')?.value || '#050B18',
+      surface_color: document.getElementById('v3-theme-surface-color')?.value || '#0F1A2E',
+      text_color: document.getElementById('v3-theme-text-color')?.value || '#F8FAFC',
+      accent_color: document.getElementById('v3-theme-accent-color')?.value || '#10B981',
+      support_url: document.getElementById('v3-theme-support-url')?.value.trim() || '',
+      telegram_url: document.getElementById('v3-theme-telegram-url')?.value.trim() || '',
+      website_url: document.getElementById('v3-theme-website-url')?.value.trim() || ''
+    };
+  }
+
+  function renderThemeStudioPreview(theme) {
+    const preview = document.getElementById('v3-theme-studio-preview');
+    if (!preview) return;
+    const t = theme || readThemeFromForm();
+    const primary = t.primary_color || t.primaryColor || '#00D4FF';
+    const secondary = t.secondary_color || '#0A1628';
+    const bg = t.background_color || t.bgColor || '#050B18';
+    const surface = t.surface_color || '#0F1A2E';
+    const textCol = t.text_color || '#F8FAFC';
+    const accent = t.accent_color || '#10B981';
+    const appName = t.app_name || 'Mi VPN Pro';
+
+    preview.style.backgroundColor = bg;
+    preview.style.color = textCol;
+    preview.style.borderColor = surface;
+    preview.textContent = '';
+
+    // Top bar: app_name + [Activar VIP] [Logs]
+    const header = createEl('div', { className: 'flex items-center justify-between gap-2 mb-4' });
+    header.appendChild(createEl('span', { className: 'font-extrabold text-xs truncate' }, appName));
+    const chips = createEl('div', { className: 'flex items-center gap-1.5' });
+    const vipChip = createEl('span', { className: 'px-2 py-1 rounded-lg text-[10px] font-bold' }, 'Activar VIP');
+    vipChip.style.backgroundColor = surface;
+    vipChip.style.color = accent;
+    const logsChip = createEl('span', { className: 'px-2 py-1 rounded-lg text-[10px] font-semibold' }, 'Logs');
+    logsChip.style.backgroundColor = secondary;
+    logsChip.style.color = textCol;
+    chips.appendChild(vipChip);
+    if (!t || t.showLogsButton !== false) chips.appendChild(logsChip);
+    header.appendChild(chips);
+    preview.appendChild(header);
+
+    // Optional in_app_notice preview
+    const noticeEnabled = document.getElementById('v3-notice-enabled')?.checked;
+    const noticeTitle = document.getElementById('v3-notice-title')?.value.trim();
+    if (noticeEnabled && noticeTitle) {
+      const noticeBox = createEl('div', { className: 'rounded-lg px-2.5 py-1.5 mb-3 text-[10px] border' }, noticeTitle);
+      noticeBox.style.backgroundColor = surface;
+      noticeBox.style.borderColor = accent;
+      preview.appendChild(noticeBox);
+    }
+
+    // Center octagonal connect button with double aura (Propuesta 2)
+    const auraOuter = createEl('div', { className: 'v3-octagon-aura-outer' });
+    auraOuter.style.setProperty('--v3-primary', primary);
+    auraOuter.style.setProperty('--v3-accent', accent);
+    const auraInner = createEl('div', { className: 'v3-octagon-aura-inner' });
+    const octBtn = createEl('button', { type: 'button', className: 'v3-octagon-btn' }, 'CONECTAR');
+    octBtn.style.backgroundColor = primary;
+    octBtn.style.color = bg;
+    auraInner.appendChild(octBtn);
+    auraOuter.appendChild(auraInner);
+    preview.appendChild(auraOuter);
+
+    // Dock 4 tabs: Túnel · Servidores · WiFi · Menú
+    const dock = createEl('div', { className: 'grid grid-cols-4 gap-1 text-[10px] text-center pt-3 mt-4 border-t' });
+    dock.style.borderColor = surface;
+    ['Túnel', 'Servidores', 'WiFi', 'Menú'].forEach((label, idx) => {
+      const item = createEl('span', { className: idx === 0 ? 'font-bold' : 'opacity-70' }, label);
+      if (idx === 0) item.style.color = primary;
+      dock.appendChild(item);
+    });
+    preview.appendChild(dock);
+  }
+
+  function refreshTierPriceHints() {
+    const tbody = document.getElementById('v3-tiers-tbody');
+    if (!tbody || !global.JoifI18n) return;
+    tbody.querySelectorAll('[data-tier-price-ars]').forEach((input) => {
+      const hint = input.parentElement?.querySelector('.v3-tier-currency-hint');
+      if (hint) {
+        const rate = state.fx ? state.fx.rate_ars_per_usdt : 0;
+        hint.textContent = global.JoifI18n.formatMoney(input.value, rate);
+      }
+    });
+  }
+
+  // --- Admin V3 Loaders & Handlers ---
+  async function loadAdminTiers() {
+    const tbody = document.getElementById('v3-tiers-tbody');
+    if (!tbody) return;
+    try {
+      const data = await fetchJson('/api/admin/v3/tiers');
+      const tiers = data.tiers || [];
+      tbody.textContent = '';
+      if (!tiers.length) {
+        const tr = createEl('tr');
+        tr.appendChild(createEl('td', { colspan: '9', className: 'py-4 text-center text-slate-500' }, 'Sin planes registrados.'));
+        tbody.appendChild(tr);
+        return;
+      }
+      tiers.forEach((tier) => {
+        const tr = createEl('tr', { className: 'hover:bg-slate-900/50' });
+        tr.appendChild(createEl('td', { className: 'py-2 pr-2 font-mono font-bold text-amber-300' }, tier.tier_code));
+
+        const priceTd = createEl('td', { className: 'py-2 pr-2' });
+        const priceIn = createEl('input', {
+          type: 'number',
+          value: String(tier.price_ars ?? 0),
+          min: '0',
+          'data-tier-price-ars': tier.tier_code,
+          className: 'w-24 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-[11px]'
+        });
+        const hint = createEl('div', { className: 'v3-tier-currency-hint text-[10px] text-emerald-400 mt-0.5' });
+        priceIn.addEventListener('input', refreshTierPriceHints);
+        priceTd.appendChild(priceIn);
+        priceTd.appendChild(hint);
+        tr.appendChild(priceTd);
+
+        const mkNum = (val, width) => createEl('input', {
+          type: 'number',
+          value: String(val ?? 0),
+          min: '0',
+          className: `${width} bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-[11px]`
+        });
+        const seatsIn = mkNum(tier.included_seats, 'w-16');
+        const buildsIn = mkNum(tier.build_quota ?? tier.builds_per_month ?? 0, 'w-16');
+        const extraIn = mkNum(tier.extra_build_jcr ?? 2, 'w-16');
+        extraIn.step = '0.1';
+        const trialsIn = mkNum(tier.daily_trials ?? tier.daily_trial_limit ?? 5, 'w-16');
+        const d3In = mkNum(tier.discount_3m_pct ?? 0, 'w-12');
+        const d6In = mkNum(tier.discount_6m_pct ?? 0, 'w-12');
+
+        const tdSeats = createEl('td', { className: 'py-2 pr-2' }); tdSeats.appendChild(seatsIn); tr.appendChild(tdSeats);
+        const tdBuilds = createEl('td', { className: 'py-2 pr-2' }); tdBuilds.appendChild(buildsIn); tr.appendChild(tdBuilds);
+        const tdExtra = createEl('td', { className: 'py-2 pr-2' }); tdExtra.appendChild(extraIn); tr.appendChild(tdExtra);
+        const tdTrials = createEl('td', { className: 'py-2 pr-2' }); tdTrials.appendChild(trialsIn); tr.appendChild(tdTrials);
+
+        const tdDisc = createEl('td', { className: 'py-2 pr-2' });
+        const discWrap = createEl('div', { className: 'flex items-center gap-1' });
+        discWrap.appendChild(d3In);
+        discWrap.appendChild(createEl('span', { className: 'text-slate-500' }, '/'));
+        discWrap.appendChild(d6In);
+        tdDisc.appendChild(discWrap);
+        tr.appendChild(tdDisc);
+
+        const powTd = createEl('td', { className: 'py-2 pr-2 text-center' });
+        const powCb = createEl('input', { type: 'checkbox', className: 'w-4 h-4 accent-cyan-500' });
+        powCb.checked = Boolean(tier.powered_by_joif);
+        powTd.appendChild(powCb);
+        tr.appendChild(powTd);
+
+        const saveTd = createEl('td', { className: 'py-2 text-right' });
+        const saveBtn = createEl('button', {
+          type: 'button',
+          'data-v3-write': 'true',
+          className: 'px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px]'
+        }, 'Guardar');
+        saveBtn.addEventListener('click', async () => {
+          try {
+            await fetchJson(`/api/admin/v3/tiers/${encodeURIComponent(tier.tier_code)}`, {
+              method: 'PUT',
+              body: JSON.stringify({
+                price_ars: Number(priceIn.value || 0),
+                included_seats: Number(seatsIn.value || 0),
+                builds_per_month: Number(buildsIn.value || 0),
+                extra_build_jcr: Number(extraIn.value || 2),
+                daily_trial_limit: Number(trialsIn.value || 0),
+                discount_3m_pct: Number(d3In.value || 0),
+                discount_6m_pct: Number(d6In.value || 0),
+                show_powered_by_joif: powCb.checked
+              })
+            });
+            showToast(`Plan ${tier.tier_code} actualizado.`, 'success');
+          } catch (err) {
+            showToast(err.message || `Error al guardar ${tier.tier_code}`, 'error');
+          }
+        });
+        saveTd.appendChild(saveBtn);
+        tr.appendChild(saveTd);
+        tbody.appendChild(tr);
+      });
+      refreshTierPriceHints();
+    } catch {
+      tbody.textContent = '';
+      const tr = createEl('tr');
+      tr.appendChild(createEl('td', { colspan: '9', className: 'py-4 text-center text-slate-500' }, 'Requiere sesión admin para cargar planes V3.'));
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function loadAdminCoupons() {
+    const tbody = document.getElementById('v3-coupons-tbody');
+    if (!tbody) return;
+    try {
+      const data = await fetchJson('/api/admin/v3/coupons');
+      const coupons = data.coupons || [];
+      tbody.textContent = '';
+      if (!coupons.length) {
+        const tr = createEl('tr');
+        tr.appendChild(createEl('td', { colspan: '6', className: 'py-4 text-center text-slate-500' }, 'Sin cupones creados.'));
+        tbody.appendChild(tr);
+        return;
+      }
+      coupons.forEach((cpn) => {
+        const tr = createEl('tr', { className: 'hover:bg-slate-900/50' });
+        tr.appendChild(createEl('td', { className: 'py-2 pr-3 font-mono font-bold text-amber-300' }, cpn.code));
+        tr.appendChild(createEl('td', { className: 'py-2 pr-3 text-slate-300' }, cpn.type));
+        tr.appendChild(createEl('td', { className: 'py-2 pr-3 font-mono text-white' }, String(cpn.value)));
+        tr.appendChild(createEl('td', { className: 'py-2 pr-3 font-mono text-slate-400' }, `${cpn.used_count ?? 0} / ${cpn.max_uses ?? 1}`));
+        const active = Boolean(cpn.is_active);
+        tr.appendChild(createEl('td', {
+          className: `py-2 pr-3 font-bold ${active ? 'text-emerald-400' : 'text-rose-400'}`
+        }, active ? 'Activo' : 'Inactivo'));
+        const actionTd = createEl('td', { className: 'py-2 text-right' });
+        const toggleBtn = createEl('button', {
+          type: 'button',
+          'data-v3-write': 'true',
+          className: 'px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200'
+        }, active ? 'Desactivar' : 'Activar');
+        toggleBtn.addEventListener('click', async () => {
+          try {
+            await fetchJson(`/api/admin/v3/coupons/${encodeURIComponent(cpn.code)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ is_active: !active })
+            });
+            showToast(`Cupón ${cpn.code} ${active ? 'desactivado' : 'activado'}.`, 'success');
+            loadAdminCoupons();
+          } catch (err) {
+            showToast(err.message || 'Error al actualizar cupón.', 'error');
+          }
+        });
+        actionTd.appendChild(toggleBtn);
+        tr.appendChild(actionTd);
+        tbody.appendChild(tr);
+      });
+    } catch {
+      tbody.textContent = '';
+      const tr = createEl('tr');
+      tr.appendChild(createEl('td', { colspan: '6', className: 'py-4 text-center text-slate-500' }, 'Requiere sesión admin para ver cupones.'));
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function loadAdminRechargeConfig() {
+    const form = document.getElementById('v3-recharge-config-form');
+    if (!form) return;
+    try {
+      const data = await fetchJson('/api/admin/v3/recharge-config');
+      const cfg = data.config || {};
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+      setVal('v3-rcg-cbu', cfg.recharge_cbu_alias);
+      setVal('v3-rcg-bep20', cfg.recharge_usdt_bep20);
+      setVal('v3-rcg-trc20', cfg.recharge_usdt_trc20);
+      setVal('v3-rcg-qr-url', cfg.recharge_qr_url);
+      setVal('v3-rcg-instructions', cfg.recharge_instructions);
+      setVal('v3-rcg-android-ver', cfg.android_base_version);
+    } catch {
+      // Silencioso cuando no está logueado como admin
+    }
+  }
+
+  function bindAdminPanel() {
+    const reloadBtn = document.getElementById('v3-admin-reload-btn');
+    if (reloadBtn && !reloadBtn.dataset.v3Bound) {
+      reloadBtn.dataset.v3Bound = '1';
+      reloadBtn.addEventListener('click', () => {
+        loadAdminTiers();
+        loadAdminCoupons();
+        loadAdminRechargeConfig();
+      });
+    }
+
+    const loadOvrBtn = document.getElementById('v3-override-load-btn');
+    if (loadOvrBtn && !loadOvrBtn.dataset.v3Bound) {
+      loadOvrBtn.dataset.v3Bound = '1';
+      loadOvrBtn.addEventListener('click', async () => {
+        const resellerId = document.getElementById('v3-override-reseller-id')?.value.trim();
+        if (!resellerId) return showToast('Ingresa un auspex_reseller_id.', 'warning');
+        try {
+          const data = await fetchJson(`/api/admin/v3/resellers/${encodeURIComponent(resellerId)}/override`);
+          const o = data.override || {};
+          const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
+          setVal('v3-ovr-tier-code', o.tier_code || 'BASE');
+          setVal('v3-ovr-seats', o.custom_seats);
+          setVal('v3-ovr-price', o.custom_price_ars);
+          setVal('v3-ovr-builds', o.custom_build_quota);
+          setVal('v3-ovr-trials', o.custom_daily_trials);
+          setVal('v3-ovr-hwid', o.custom_hwid_resets);
+          const pow = document.getElementById('v3-ovr-powered');
+          const up = document.getElementById('v3-ovr-userpass');
+          if (pow) pow.checked = Boolean(o.powered_by_joif);
+          if (up) up.checked = Boolean(o.can_create_userpass);
+          showToast(data.override ? 'Override cargado.' : 'Sin override previo para este revendedor.', 'info');
+        } catch (err) {
+          showToast(err.message || 'Error al cargar override.', 'error');
+        }
+      });
+    }
+
+    const ovrForm = document.getElementById('v3-override-form');
+    if (ovrForm && !ovrForm.dataset.v3Bound) {
+      ovrForm.dataset.v3Bound = '1';
+      ovrForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const resellerId = document.getElementById('v3-override-reseller-id')?.value.trim();
+        if (!resellerId) return showToast('Ingresa un auspex_reseller_id.', 'warning');
+        const numOrNull = (id) => {
+          const raw = document.getElementById(id)?.value.trim();
+          return raw === '' || raw === undefined ? null : Number(raw);
+        };
+        try {
+          await fetchJson(`/api/admin/v3/resellers/${encodeURIComponent(resellerId)}/override`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              tier_code: document.getElementById('v3-ovr-tier-code')?.value || 'BASE',
+              override_included_seats: numOrNull('v3-ovr-seats'),
+              override_plan_price_ars: numOrNull('v3-ovr-price'),
+              override_builds_per_month: numOrNull('v3-ovr-builds'),
+              override_daily_trial_limit: numOrNull('v3-ovr-trials'),
+              override_hwid_reset_limit: numOrNull('v3-ovr-hwid'),
+              override_show_powered_by_joif: Boolean(document.getElementById('v3-ovr-powered')?.checked),
+              can_create_userpass: Boolean(document.getElementById('v3-ovr-userpass')?.checked)
+            })
+          });
+          showToast(`Override guardado para ${resellerId}.`, 'success');
+        } catch (err) {
+          showToast(err.message || 'Error al guardar override.', 'error');
+        }
+      });
+    }
+
+    const cpnForm = document.getElementById('v3-coupon-form');
+    if (cpnForm && !cpnForm.dataset.v3Bound) {
+      cpnForm.dataset.v3Bound = '1';
+      cpnForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        try {
+          const code = document.getElementById('v3-cpn-code')?.value.trim().toUpperCase();
+          await fetchJson('/api/admin/v3/coupons', {
+            method: 'POST',
+            body: JSON.stringify({
+              code,
+              type: document.getElementById('v3-cpn-type')?.value || 'PLAN_DISCOUNT',
+              value: Number(document.getElementById('v3-cpn-value')?.value || 0),
+              max_uses: Number(document.getElementById('v3-cpn-max-uses')?.value || 1)
+            })
+          });
+          cpnForm.reset();
+          showToast(`Cupón ${code} creado.`, 'success');
+          loadAdminCoupons();
+        } catch (err) {
+          showToast(err.message || 'Error al crear cupón.', 'error');
+        }
+      });
+    }
+
+    const rcgForm = document.getElementById('v3-recharge-config-form');
+    if (rcgForm && !rcgForm.dataset.v3Bound) {
+      rcgForm.dataset.v3Bound = '1';
+      rcgForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        try {
+          await fetchJson('/api/admin/v3/recharge-config', {
+            method: 'PUT',
+            body: JSON.stringify({
+              recharge_cbu_alias: document.getElementById('v3-rcg-cbu')?.value.trim() || '',
+              recharge_usdt_bep20: document.getElementById('v3-rcg-bep20')?.value.trim() || '',
+              recharge_usdt_trc20: document.getElementById('v3-rcg-trc20')?.value.trim() || '',
+              recharge_qr_url: document.getElementById('v3-rcg-qr-url')?.value.trim() || '',
+              recharge_instructions: document.getElementById('v3-rcg-instructions')?.value.trim() || '',
+              android_base_version: document.getElementById('v3-rcg-android-ver')?.value.trim() || ''
+            })
+          });
+          showToast('Configuración del Centro de Recargas guardada.', 'success');
+        } catch (err) {
+          showToast(err.message || 'Error al guardar configuración.', 'error');
+        }
+      });
+    }
+
+    const panel = document.getElementById('v3-admin-panel');
+    if (panel) {
+      loadAdminTiers();
+      loadAdminCoupons();
+      loadAdminRechargeConfig();
+    }
+  }
+
+  // --- Workspace Revendedor ---
+  function updateCnameGuide() {
+    const slug = document.getElementById('v3-brand-slug')?.value.trim().toLowerCase() || 'mi-vpn';
+    const guide = document.getElementById('v3-cname-guide');
+    if (guide) guide.textContent = `CNAME app.tudominio.com → portal.joif.net (/app/${slug})`;
+  }
+
+  function parseCsvList(id) {
+    const raw = document.getElementById(id)?.value || '';
+    return raw.split(',').map((s) => s.trim()).filter(Boolean);
+  }
+
+  async function loadResellerBrand() {
+    const workspace = document.getElementById('v3-reseller-workspace');
+    if (!workspace) return;
+    try {
+      const data = await fetchJson('/api/reseller/v3/brand');
+      const b = data.brand || {};
+      const tier = data.effective_tier || {};
+      let uiTheme = {};
+      try { uiTheme = JSON.parse(b.ui_theme_json || '{}'); } catch { uiTheme = {}; }
+
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = String(v); };
+      setVal('v3-service-mode', b.service_mode === 'VIP_AND_FREE' ? 'hybrid' : 'vip_only');
+      setVal('v3-brand-slug', b.slug || '');
+      setVal('v3-theme-app-name', uiTheme.app_name || b.app_name || '');
+      setVal('v3-brand-package-name', b.package_name || '');
+
+      const pkgInput = document.getElementById('v3-brand-package-name');
+      const pkgBadge = document.getElementById('v3-package-locked-badge');
+      const locked = Boolean(b.package_locked);
+      if (pkgInput) pkgInput.readOnly = locked;
+      if (pkgBadge) pkgBadge.classList.toggle('hidden', !locked);
+
+      try { setVal('v3-brand-countries', JSON.parse(b.countries_json || '[]').join(', ')); } catch { setVal('v3-brand-countries', ''); }
+      try { setVal('v3-brand-methods', JSON.parse(b.methods_json || '[]').join(', ')); } catch { setVal('v3-brand-methods', ''); }
+
+      setVal('v3-theme-primary-color', uiTheme.primary_color || '#00D4FF');
+      setVal('v3-theme-secondary-color', uiTheme.secondary_color || '#0A1628');
+      setVal('v3-theme-background-color', uiTheme.background_color || '#050B18');
+      setVal('v3-theme-surface-color', uiTheme.surface_color || '#0F1A2E');
+      setVal('v3-theme-text-color', uiTheme.text_color || '#F8FAFC');
+      setVal('v3-theme-accent-color', uiTheme.accent_color || '#10B981');
+      setVal('v3-theme-support-url', uiTheme.support_url || '');
+      setVal('v3-theme-telegram-url', uiTheme.telegram_url || '');
+      setVal('v3-theme-website-url', uiTheme.website_url || '');
+
+      const bannerInput = document.getElementById('v3-banner-html-input');
+      if (bannerInput) {
+        bannerInput.value = b.banner_html_sanitized || '';
+        bannerInput.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+
+      if (b.logo_png_base64) {
+        const img = document.getElementById('v3-logo-preview-img');
+        if (img) {
+          img.src = `data:image/png;base64,${b.logo_png_base64}`;
+          img.classList.remove('hidden');
+        }
+      }
+
+      const costEl = document.getElementById('v3-build-cost-notice');
+      if (costEl) {
+        const used = Number(b.builds_used_month || 0);
+        const quota = Number(tier.build_quota || 0);
+        const extraCost = Number(tier.extra_build_jcr || 2);
+        costEl.textContent = used >= quota
+          ? `Cuota mensual agotada (${used}/${quota}). Este build extra descontará ${extraCost} JCr.`
+          : `Builds usados este mes: ${used}/${quota}. Próximo build incluido gratis.`;
+      }
+
+      updateCnameGuide();
+      renderThemeStudioPreview();
+    } catch {
+      renderThemeStudioPreview();
+    }
+  }
+
+  function bindResellerWorkspace() {
+    const workspace = document.getElementById('v3-reseller-workspace');
+    if (!workspace) return;
+
+    const previewInputIds = [
+      'v3-theme-app-name',
+      'v3-theme-primary-color',
+      'v3-theme-secondary-color',
+      'v3-theme-background-color',
+      'v3-theme-surface-color',
+      'v3-theme-text-color',
+      'v3-theme-accent-color',
+      'v3-notice-enabled',
+      'v3-notice-title'
+    ];
+    previewInputIds.forEach((id) => {
+      const el = document.getElementById(id);
+      if (el && !el.dataset.v3Bound) {
+        el.dataset.v3Bound = '1';
+        el.addEventListener('input', () => renderThemeStudioPreview());
+        el.addEventListener('change', () => renderThemeStudioPreview());
+      }
+    });
+
+    const slugInput = document.getElementById('v3-brand-slug');
+    if (slugInput && !slugInput.dataset.v3Bound) {
+      slugInput.dataset.v3Bound = '1';
+      slugInput.addEventListener('input', updateCnameGuide);
+    }
+
+    const logoInput = document.getElementById('v3-logo-file-input');
+    if (logoInput && !logoInput.dataset.v3Bound) {
+      logoInput.dataset.v3Bound = '1';
+      logoInput.addEventListener('change', () => {
+        const file = logoInput.files && logoInput.files[0];
+        if (!file) return;
+        if (file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)) {
+          logoInput.value = '';
+          showToast('SVG no permitido. Sube PNG, JPEG o WebP.', 'error');
+          return;
+        }
+        if (file.size > 2 * 1024 * 1024) {
+          logoInput.value = '';
+          showToast('El logo supera 2 MB.', 'error');
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          state.logoBase64 = String(reader.result || '');
+          const img = document.getElementById('v3-logo-preview-img');
+          if (img) {
+            img.src = state.logoBase64;
+            img.classList.remove('hidden');
+          }
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    const saveBtn = document.getElementById('v3-brand-save-btn');
+    if (saveBtn && !saveBtn.dataset.v3Bound) {
+      saveBtn.dataset.v3Bound = '1';
+      saveBtn.addEventListener('click', async () => {
+        const theme = readThemeFromForm();
+        const payload = {
+          mode: document.getElementById('v3-service-mode')?.value || 'vip_only',
+          slug: document.getElementById('v3-brand-slug')?.value.trim() || null,
+          app_name: theme.app_name,
+          package_name: document.getElementById('v3-brand-package-name')?.value.trim() || '',
+          countries: parseCsvList('v3-brand-countries'),
+          methods: parseCsvList('v3-brand-methods'),
+          banner_html: document.getElementById('v3-banner-html-input')?.value || '',
+          ui_theme: theme,
+          in_app_notice: {
+            enabled: Boolean(document.getElementById('v3-notice-enabled')?.checked),
+            title: document.getElementById('v3-notice-title')?.value.trim() || '',
+            body: document.getElementById('v3-notice-body')?.value.trim() || '',
+            cta_label: document.getElementById('v3-notice-cta-label')?.value.trim() || '',
+            cta_url: document.getElementById('v3-notice-cta-url')?.value.trim() || ''
+          }
+        };
+        if (state.logoBase64) payload.logo_base64 = state.logoBase64;
+        try {
+          const res = await fetchJson('/api/reseller/v3/brand', {
+            method: 'PUT',
+            body: JSON.stringify(payload)
+          });
+          showToast(`Marca blanca guardada. Versiones para deshacer: ${res.rollback_available ?? 0}.`, 'success');
+        } catch (err) {
+          showToast(err.message || 'Error al guardar marca blanca.', 'error');
+        }
+      });
+    }
+
+    const rollbackBtn = document.getElementById('v3-brand-rollback-btn');
+    if (rollbackBtn && !rollbackBtn.dataset.v3Bound) {
+      rollbackBtn.dataset.v3Bound = '1';
+      rollbackBtn.addEventListener('click', async () => {
+        try {
+          await fetchJson('/api/reseller/v3/brand/rollback', { method: 'POST' });
+          showToast('Diseño revertido a la versión anterior.', 'success');
+          loadResellerBrand();
+        } catch (err) {
+          showToast(err.message || 'No hay versiones previas para deshacer.', 'error');
+        }
+      });
+    }
+
+    const compileBtn = document.getElementById('v3-compile-apk-btn');
+    if (compileBtn && !compileBtn.dataset.v3Bound) {
+      compileBtn.dataset.v3Bound = '1';
+      compileBtn.addEventListener('click', async () => {
+        compileBtn.disabled = true;
+        try {
+          const body = { version_name: '1.0.0' };
+          if (state.logoBase64) body.logo_base64 = state.logoBase64;
+          const res = await fetchJson('/api/reseller/v3/apk/build', {
+            method: 'POST',
+            body: JSON.stringify(body)
+          });
+          showToast(`Compilación en cola (${res.job_id}). Package bloqueado.`, 'success');
+          loadResellerBrand();
+        } catch (err) {
+          showToast(err.message || 'No se pudo iniciar la compilación APK.', 'error');
+        } finally {
+          compileBtn.disabled = state.readOnlyImpersonation;
+        }
+      });
+    }
+
+    const redeemForm = document.getElementById('v3-redeem-coupon-form');
+    if (redeemForm && !redeemForm.dataset.v3Bound) {
+      redeemForm.dataset.v3Bound = '1';
+      redeemForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const code = document.getElementById('v3-redeem-coupon-code')?.value.trim().toUpperCase();
+        if (!code) return;
+        try {
+          const res = await fetchJson('/api/reseller/v3/coupons/redeem', {
+            method: 'POST',
+            body: JSON.stringify({ code })
+          });
+          redeemForm.reset();
+          showToast(`Cupón ${res.code} canjeado (${res.type}: ${res.value}).`, 'success');
+        } catch (err) {
+          showToast(err.message || 'No se pudo canjear el cupón.', 'error');
+        }
+      });
+    }
+
+    renderThemeStudioPreview();
+    loadResellerBrand();
+  }
+
+  function init() {
+    applyI18n();
+    renderFxBar();
+    bindImpersonationControls();
+    bindBannerPreview();
+    bindMethodUniversalMacros();
+    bindAdminPanel();
+    bindResellerWorkspace();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+
+  global.JoifV3UI = {
+    createEl,
+    fetchJson,
+    renderFxBar,
+    bindBannerPreview,
+    insertMacro,
+    resolveUniversalPayloadPreview,
+    populatePreviewNodes,
+    updateMethodPayloadPreview,
+    renderThemeStudioPreview,
+    setImpersonationMode,
+    loadAdminTiers,
+    loadAdminCoupons,
+    loadAdminRechargeConfig,
+    loadResellerBrand
+  };
+})(window);

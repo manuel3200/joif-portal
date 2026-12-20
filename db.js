@@ -242,6 +242,147 @@ function createDatabase(options = {}) {
     `);
     await query('CREATE INDEX IF NOT EXISTS idx_rkey_v2_reseller ON reseller_api_keys_v2 (auspex_reseller_id, is_active)');
 
+    // --- FASE V3: FX ARS/USDT, Niveles TYRO..PRAETOR, Overrides, Cupones, Marca Blanca & Compilador APK ---
+    const topupCols = await query('PRAGMA table_info(topup_requests)');
+    const topupColNames = new Set((topupCols.rows || []).map((c) => c.name));
+    if (!topupColNames.has('rate_ars_per_usdt')) {
+      await query('ALTER TABLE topup_requests ADD COLUMN rate_ars_per_usdt REAL');
+    }
+    if (!topupColNames.has('amount_ars')) {
+      await query('ALTER TABLE topup_requests ADD COLUMN amount_ars REAL');
+    }
+    if (!topupColNames.has('rate_locked_until_ms')) {
+      await query('ALTER TABLE topup_requests ADD COLUMN rate_locked_until_ms INTEGER');
+    }
+    if (!topupColNames.has('coupon_code')) {
+      await query('ALTER TABLE topup_requests ADD COLUMN coupon_code TEXT');
+    }
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS fx_rates_cache (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        rate_ars_per_usdt REAL NOT NULL,
+        source TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL,
+        spread_pct REAL NOT NULL DEFAULT 0,
+        manual_override_ars REAL
+      );
+    `);
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS reseller_tiers (
+        tier_code TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        price_ars REAL NOT NULL DEFAULT 0,
+        included_seats INTEGER NOT NULL DEFAULT 0,
+        discount_3m_pct REAL NOT NULL DEFAULT 0,
+        discount_6m_pct REAL NOT NULL DEFAULT 0,
+        build_quota INTEGER NOT NULL DEFAULT 0,
+        extra_build_jcr REAL NOT NULL DEFAULT 2.0,
+        daily_trials INTEGER NOT NULL DEFAULT 5,
+        extra_credit_discount_pct REAL NOT NULL DEFAULT 0,
+        powered_by_joif INTEGER NOT NULL DEFAULT 1,
+        updated_at_ms INTEGER NOT NULL
+      );
+    `);
+
+    const nowMs = Date.now();
+    const defaultTiers = [
+      ['BASE', 'Nivel 0 Base', 0, 0, 0, 0, 0, 2.0, 5, 0, 1],
+      ['TYRO', 'TYRO', 15000, 10, 10, 15, 3, 2.0, 5, 0, 1],
+      ['CUSTOS', 'CUSTOS', 30000, 25, 10, 15, 3, 1.5, 10, 5, 0],
+      ['QUAESITOR', 'QUAESITOR', 55000, 50, 12, 18, 20, 1.0, 15, 10, 0],
+      ['PRAETOR', 'PRAETOR', 95000, 100, 15, 20, 20, 0.5, 20, 15, 0]
+    ];
+    for (const t of defaultTiers) {
+      await query(
+        `INSERT OR IGNORE INTO reseller_tiers
+         (tier_code, display_name, price_ars, included_seats, discount_3m_pct, discount_6m_pct, build_quota, extra_build_jcr, daily_trials, extra_credit_discount_pct, powered_by_joif, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [...t, nowMs]
+      );
+    }
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS reseller_overrides (
+        auspex_reseller_id TEXT PRIMARY KEY,
+        tier_code TEXT,
+        custom_seats INTEGER,
+        custom_price_ars REAL,
+        custom_build_quota INTEGER,
+        custom_daily_trials INTEGER,
+        custom_hwid_resets INTEGER,
+        powered_by_joif INTEGER,
+        can_create_userpass INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms INTEGER NOT NULL
+      );
+    `);
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS coupons (
+        code TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        value REAL NOT NULL,
+        max_uses INTEGER NOT NULL DEFAULT 1,
+        used_count INTEGER NOT NULL DEFAULT 0,
+        expires_at_ms INTEGER,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT,
+        created_at_ms INTEGER NOT NULL
+      );
+    `);
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS coupon_redemptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL,
+        auspex_reseller_id TEXT NOT NULL,
+        redeemed_at_ms INTEGER NOT NULL,
+        UNIQUE(code, auspex_reseller_id)
+      );
+    `);
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS reseller_brand_configs (
+        auspex_reseller_id TEXT PRIMARY KEY,
+        slug TEXT UNIQUE,
+        app_name TEXT,
+        package_name TEXT,
+        package_locked INTEGER NOT NULL DEFAULT 0,
+        service_mode TEXT NOT NULL DEFAULT 'VIP_ONLY',
+        countries_json TEXT NOT NULL DEFAULT '[]',
+        methods_json TEXT NOT NULL DEFAULT '[]',
+        dns_profile TEXT NOT NULL DEFAULT 'default',
+        banner_html_sanitized TEXT NOT NULL DEFAULT '',
+        ui_theme_json TEXT NOT NULL DEFAULT '{}',
+        theme_history_json TEXT NOT NULL DEFAULT '[]',
+        whatsapp_template TEXT NOT NULL DEFAULT '',
+        logo_png_base64 TEXT,
+        keystore_enc TEXT,
+        latest_apk_url TEXT,
+        latest_apk_sha256 TEXT,
+        latest_apk_version TEXT,
+        builds_used_month INTEGER NOT NULL DEFAULT 0,
+        builds_month_key TEXT NOT NULL DEFAULT '',
+        updated_at_ms INTEGER NOT NULL
+      );
+    `);
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS apk_build_jobs (
+        job_id TEXT PRIMARY KEY,
+        auspex_reseller_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'QUEUED',
+        version_name TEXT NOT NULL,
+        apk_url TEXT,
+        apk_sha256 TEXT,
+        is_extra_paid INTEGER NOT NULL DEFAULT 0,
+        cost_jcr REAL NOT NULL DEFAULT 0,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+    `);
+
     // Sembrar API Key por defecto si no existe
     const keysCount = await query("SELECT COUNT(*) as count FROM api_keys");
     if (!keysCount.rows[0]?.count) {
@@ -283,7 +424,14 @@ function createDatabase(options = {}) {
       { key: 'telegram_group_id', value: '' },
       { key: 'telegram_group_link', value: '' },
       { key: 'telegram_bot_username', value: '' },
-      { key: 'legacy_reseller_v1_enabled', value: 'true' }
+      { key: 'legacy_reseller_v1_enabled', value: 'true' },
+      { key: 'recharge_cbu_alias', value: '' },
+      { key: 'recharge_usdt_bep20', value: '' },
+      { key: 'recharge_usdt_trc20', value: '' },
+      { key: 'recharge_qr_url', value: '' },
+      { key: 'recharge_instructions', value: 'Transferí el monto exacto en ARS o USDT y subí el comprobante.' },
+      { key: 'android_base_version', value: '1.0.0' },
+      { key: 'global_emergency_notice_json', value: '{"enabled":false,"scope":"ALL_APKS","message":""}' }
     ];
 
     for (const item of defaultConfigs) {

@@ -4,6 +4,8 @@ const express = require('express');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createDatabase, hashAdminPassword, verifyAdminPassword, sha256Hex } = require('./db');
+const { createFxService } = require('./fx-service');
+const { mountV3Routes } = require('./v3-routes');
 const { checkEdgeHealth, createEdgeAccount, deleteEdgeAccount, validateEdgeApiUrl, resolveAndValidateEdgeUrl } = require('./server-client');
 const { createAuspexClient, AuspexError } = require('./auspex-client');
 const { createCatalogClient, CatalogClientError } = require('./catalog-client');
@@ -1023,6 +1025,10 @@ function createApp(options = {}) {
   }
 
   const database = options.database || createDatabase(options);
+  const fxService = options.fxService || createFxService({ db: database, fetchImpl: options.fxFetch });
+  if (!options.disableFxScheduler) {
+    fxService.startScheduler();
+  }
   const antibot = options.antibot || new AntibotChallengeCache();
   const telegramService = options.telegramService || new TelegramService({ database });
   const trustProxy =
@@ -5736,6 +5742,19 @@ function createApp(options = {}) {
     }
   });
 
+  mountV3Routes({
+    app,
+    db: database,
+    fxService,
+    auspexClient,
+    githubDispatch: options.githubDispatch || null,
+    requireAdmin,
+    requireSession,
+    adminApiLimiter,
+    publicReadLimiter,
+    auditLog
+  });
+
   // Manejador seguro de errores de parseo JSON y errores no controlados
   app.use((err, req, res, _next) => {
     if (err && err.type === 'entity.too.large') {
@@ -5757,6 +5776,7 @@ function createApp(options = {}) {
     resellerApiLimiter.close();
     if (antibot && typeof antibot.close === 'function') antibot.close();
     if (telegramService && typeof telegramService.stopPolling === 'function') telegramService.stopPolling();
+    if (fxService && typeof fxService.stopScheduler === 'function') fxService.stopScheduler();
   };
 
   return { app, database, antibot, telegramService, auspexClient, catalogClient, auditLog, closeResources };

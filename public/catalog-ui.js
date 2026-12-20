@@ -1319,6 +1319,14 @@
     document.getElementById('nodeEditUdpgwPorts').value = String(srv.udpgw_ports || srv.udpgw_port || '7300');
     document.getElementById('nodeEditCheckuser').value = srv.checkuser_url || '';
     document.getElementById('nodeEditSni').value = srv.sni || srv.cloudfront_host || '';
+    const elDirect = document.getElementById('nodeEditDirectHost');
+    if (elDirect) elDirect.value = srv.direct_host || srv.host || srv.server || '';
+    const elCf = document.getElementById('nodeEditCloudfrontHost');
+    if (elCf) elCf.value = srv.cloudfront_host || '';
+    const elCfl = document.getElementById('nodeEditCloudflareHost');
+    if (elCfl) elCfl.value = srv.cloudflare_host || '';
+    const elWs = document.getElementById('nodeEditWsPath');
+    if (elWs) elWs.value = srv.ws_path || '/';
     document.getElementById('nodeEditPayload').value = srv.payload || '';
     document.getElementById('nodeEditBanner').value = srv.tunnel_banner || '';
     document.getElementById('nodeEditBetaOnly').checked = Boolean(srv.beta_only);
@@ -1398,7 +1406,10 @@
       udpgw_ports: udpgwRaw,
       checkuser_url: document.getElementById('nodeEditCheckuser').value.trim(),
       sni: sniVal,
-      cloudfront_host: sniVal,
+      direct_host: (document.getElementById('nodeEditDirectHost')?.value.trim() || hostVal),
+      cloudfront_host: (document.getElementById('nodeEditCloudfrontHost')?.value.trim() || sniVal),
+      cloudflare_host: (document.getElementById('nodeEditCloudflareHost')?.value.trim() || ''),
+      ws_path: (document.getElementById('nodeEditWsPath')?.value.trim() || '/'),
       payload: document.getElementById('nodeEditPayload').value,
       tunnel_banner: sanitizeBannerHtmlClient(document.getElementById('nodeEditBanner').value),
       beta_only: Boolean(document.getElementById('nodeEditBetaOnly').checked),
@@ -1767,6 +1778,10 @@
     document.getElementById('methodEditSslPort').value = Number(mtd.ssl_port ?? 443);
     document.getElementById('methodEditUdpgw').value = String(mtd.udpgw_ports || mtd.udpgw_port || '7300');
     document.getElementById('methodEditSni').value = mtd.sni || mtd.cloudfront_host || '';
+    const elReqRoute = document.getElementById('methodEditRequiresRoute');
+    if (elReqRoute) elReqRoute.value = mtd.requires_route || 'any';
+    const elBugHost = document.getElementById('methodEditBugHost');
+    if (elBugHost) elBugHost.value = mtd.bug_host || '';
     document.getElementById('methodEditDns').value = mtd.dns_server || '1.1.1.1';
     document.getElementById('methodEditPayload').value = mtd.payload || '';
     document.getElementById('methodEditEnabled').checked = mtd.enabled !== false;
@@ -1779,6 +1794,16 @@
     }
 
     document.getElementById('catalogMethodEditorModal').classList.remove('hidden');
+    if (window.JoifV3UI && typeof window.JoifV3UI.populatePreviewNodes === 'function') {
+      const nodes = [];
+      (store.draft.node_regions || []).forEach((reg) => {
+        (reg.servers || []).forEach((srv) => nodes.push(srv));
+      });
+      window.JoifV3UI.populatePreviewNodes(nodes);
+    }
+    if (window.JoifV3UI && typeof window.JoifV3UI.updateMethodPayloadPreview === 'function') {
+      window.JoifV3UI.updateMethodPayloadPreview();
+    }
   }
 
   function closeMethodEditor() {
@@ -1904,6 +1929,8 @@
       udpgw_ports: udpgwRaw,
       sni: sniVal,
       cloudfront_host: sniVal,
+      requires_route: (document.getElementById('methodEditRequiresRoute')?.value || 'any'),
+      bug_host: (document.getElementById('methodEditBugHost')?.value.trim() || ''),
       dns_server: document.getElementById('methodEditDns').value.trim() || '1.1.1.1',
       payload: document.getElementById('methodEditPayload').value,
       enabled: Boolean(document.getElementById('methodEditEnabled').checked),

@@ -249,12 +249,26 @@
                     <h1 id="adminHeaderTitle" class="text-base font-bold text-white">Panel de Ventas (SaaS White-Label)</h1>
                     <p id="adminHeaderSubtitle" class="text-xs text-slate-400">Configura tu propia tienda de internet seguro en tu subdominio personalizado.</p>
                 </div>
-                <div class="flex items-center gap-3">
+                <div id="v3-fx-bar" class="flex items-center gap-2 sm:gap-3">
+                    <span id="v3-fx-rate-text" class="hidden md:inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-800/80 text-emerald-300 border border-slate-700">1 USDT = -- ARS</span>
+                    <button id="v3-fx-refresh-btn" type="button" data-v3-write="true" title="Actualizar tasa Binance P2P" class="px-2 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition">
+                        <i class="fa-solid fa-arrows-rotate"></i>
+                    </button>
+                    <button id="v3-fx-override-btn" type="button" data-v3-write="true" class="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition">
+                        <i class="fa-solid fa-sliders"></i>
+                        <span data-i18n="fx_manual">Override FX</span>
+                    </button>
+                    <button id="v3-currency-toggle" type="button" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">🇦🇷 ARS</button>
+                    <button id="v3-lang-toggle" type="button" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">🇪🇸 ES</button>
                     <span class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
                         <span class="w-2 h-2 rounded-full bg-emerald-400"></span> thejoif
                     </span>
                 </div>
             </header>
+            <div id="v3-impersonate-banner" class="hidden bg-rose-600 text-white px-4 py-2 text-xs font-semibold items-center justify-between">
+                <span id="v3-impersonate-text">Modo soporte solo lectura</span>
+                <button id="v3-impersonate-exit" type="button" class="underline font-bold">Salir</button>
+            </div>
 
             <!-- Dashboard Content Panels -->
             <div class="p-6 max-w-6xl w-full mx-auto space-y-6">
@@ -1814,6 +1828,185 @@
                             </table>
                         </div>
                     </div>
+
+                    <!-- ==================================================== -->
+                    <!-- PANEL ADMIN V3: PLANES, OVERRIDES, CUPONES, RECARGAS -->
+                    <!-- ==================================================== -->
+                    <section id="v3-admin-panel" class="space-y-6 pt-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                            <div>
+                                <h3 class="text-sm sm:text-base font-extrabold text-white flex items-center gap-2">
+                                    <i class="fa-solid fa-layer-group text-cyan-400"></i>
+                                    <span data-i18n="tiers_title">Planes V3 (BASE · TYRO · CUSTOS · QUAESITOR · PRAETOR)</span>
+                                </h3>
+                                <p class="text-xs text-slate-400">Configura precios, cuotas, overrides, cupones y datos de recarga en un solo lugar.</p>
+                            </div>
+                            <button id="v3-admin-reload-btn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition">
+                                <i class="fa-solid fa-rotate-right mr-1"></i> Recargar V3
+                            </button>
+                        </div>
+
+                        <!-- Planes V3 -->
+                        <div class="card-glass rounded-2xl p-5 border border-slate-800 space-y-3">
+                            <div class="flex items-center justify-between">
+                                <h4 class="text-sm font-bold text-white flex items-center gap-2">
+                                    <i class="fa-solid fa-crown text-amber-400"></i> Editor de Planes V3
+                                </h4>
+                                <span id="v3-tiers-status" class="text-[11px] text-slate-400"></span>
+                            </div>
+                            <div class="overflow-x-auto">
+                                <table class="w-full text-left text-xs">
+                                    <thead class="text-slate-400 border-b border-slate-800">
+                                        <tr>
+                                            <th class="py-2 pr-2">Plan</th>
+                                            <th class="py-2 pr-2">Precio ARS</th>
+                                            <th class="py-2 pr-2">Asientos</th>
+                                            <th class="py-2 pr-2">Builds/mes</th>
+                                            <th class="py-2 pr-2">Extra JCr</th>
+                                            <th class="py-2 pr-2">Trials/día</th>
+                                            <th class="py-2 pr-2">Desc. 3m/6m %</th>
+                                            <th class="py-2 pr-2">Powered JOIF</th>
+                                            <th class="py-2 text-right">Guardar</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="v3-tiers-tbody" class="divide-y divide-slate-800/60">
+                                        <tr><td colspan="9" class="py-4 text-center text-slate-500">Cargando planes V3...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <!-- Overrides individuales + Impersonación solo lectura -->
+                        <div class="card-glass rounded-2xl p-5 border border-slate-800 space-y-4">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <h4 class="text-sm font-bold text-white flex items-center gap-2">
+                                    <i class="fa-solid fa-user-pen text-emerald-400"></i>
+                                    <span data-i18n="overrides_title">Overrides individuales por revendedor</span>
+                                </h4>
+                                <div class="flex items-center gap-2">
+                                    <input type="text" id="v3-override-reseller-id" placeholder="auspex_reseller_id (ej: res_123)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+                                    <button id="v3-override-load-btn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200">Cargar</button>
+                                    <button id="v3-impersonate-start-btn" type="button" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white">Ver como revendedor</button>
+                                </div>
+                            </div>
+                            <form id="v3-override-form" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Tier asignado</label>
+                                    <select id="v3-ovr-tier-code" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                                        <option value="BASE">BASE</option>
+                                        <option value="TYRO">TYRO</option>
+                                        <option value="CUSTOS">CUSTOS</option>
+                                        <option value="QUAESITOR">QUAESITOR</option>
+                                        <option value="PRAETOR">PRAETOR</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Asientos incluidos</label>
+                                    <input type="number" id="v3-ovr-seats" min="0" placeholder="Auto del plan" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Precio custom (ARS)</label>
+                                    <input type="number" id="v3-ovr-price" min="0" step="0.01" placeholder="Auto del plan" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Builds / mes</label>
+                                    <input type="number" id="v3-ovr-builds" min="0" placeholder="Auto del plan" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Trials / día</label>
+                                    <input type="number" id="v3-ovr-trials" min="0" placeholder="Auto del plan" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">HWID resets (-1 ilimitado)</label>
+                                    <input type="number" id="v3-ovr-hwid" min="-1" placeholder="Auto del plan" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                </div>
+                                <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900 border border-slate-700 cursor-pointer self-end">
+                                    <input type="checkbox" id="v3-ovr-powered" class="w-4 h-4 accent-cyan-500">
+                                    <span class="font-semibold text-slate-200">powered_by_joif</span>
+                                </label>
+                                <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900 border border-slate-700 cursor-pointer self-end">
+                                    <input type="checkbox" id="v3-ovr-userpass" class="w-4 h-4 accent-emerald-500">
+                                    <span class="font-semibold text-slate-200">can_create_userpass</span>
+                                </label>
+                                <div class="sm:col-span-2 lg:col-span-4 flex justify-end">
+                                    <button type="submit" data-v3-write="true" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs transition">Guardar Override</button>
+                                </div>
+                            </form>
+                        </div>
+
+                        <!-- Gestor de Cupones -->
+                        <div class="card-glass rounded-2xl p-5 border border-slate-800 space-y-4">
+                            <h4 class="text-sm font-bold text-white flex items-center gap-2">
+                                <i class="fa-solid fa-ticket text-amber-400"></i>
+                                <span data-i18n="coupons_title">Gestor de cupones</span>
+                            </h4>
+                            <form id="v3-coupon-form" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+                                <input type="text" id="v3-cpn-code" required placeholder="Código (ej: JOIF20)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono uppercase">
+                                <select id="v3-cpn-type" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                                    <option value="PLAN_DISCOUNT">PLAN_DISCOUNT (%)</option>
+                                    <option value="JCR_BONUS_OR_DISCOUNT">JCR_BONUS_OR_DISCOUNT (JCr)</option>
+                                    <option value="SEAT_GIVEAWAY">SEAT_GIVEAWAY (asientos)</option>
+                                </select>
+                                <input type="number" id="v3-cpn-value" required min="0.01" step="0.01" placeholder="Valor" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                <input type="number" id="v3-cpn-max-uses" min="1" value="10" placeholder="Usos máx." class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                <button type="submit" data-v3-write="true" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold transition">Crear Cupón</button>
+                            </form>
+                            <div class="overflow-x-auto">
+                                <table class="w-full text-left text-xs">
+                                    <thead class="text-slate-400 border-b border-slate-800">
+                                        <tr>
+                                            <th class="py-2 pr-3">Código</th>
+                                            <th class="py-2 pr-3">Tipo</th>
+                                            <th class="py-2 pr-3">Valor</th>
+                                            <th class="py-2 pr-3">Usos</th>
+                                            <th class="py-2 pr-3">Estado</th>
+                                            <th class="py-2 text-right">Acción</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="v3-coupons-tbody" class="divide-y divide-slate-800/60">
+                                        <tr><td colspan="6" class="py-4 text-center text-slate-500">Cargando cupones...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <!-- Configuración Centro de Recargas -->
+                        <div class="card-glass rounded-2xl p-5 border border-slate-800 space-y-4">
+                            <h4 class="text-sm font-bold text-white flex items-center gap-2">
+                                <i class="fa-solid fa-wallet text-cyan-400"></i>
+                                <span data-i18n="recharge_cfg_title">Configuración Centro de Recargas</span>
+                            </h4>
+                            <form id="v3-recharge-config-form" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">CBU / Alias (ARS)</label>
+                                    <input type="text" id="v3-rcg-cbu" placeholder="alias.joif.mp" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Versión base Android</label>
+                                    <input type="text" id="v3-rcg-android-ver" placeholder="1.0.0" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">USDT BEP20</label>
+                                    <input type="text" id="v3-rcg-bep20" placeholder="0x..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">USDT TRC20</label>
+                                    <input type="text" id="v3-rcg-trc20" placeholder="T..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                </div>
+                                <div class="sm:col-span-2">
+                                    <label class="block font-semibold text-slate-300 mb-1">URL QR (https://)</label>
+                                    <input type="url" id="v3-rcg-qr-url" placeholder="https://..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                </div>
+                                <div class="sm:col-span-2">
+                                    <label class="block font-semibold text-slate-300 mb-1">Instrucciones de pago</label>
+                                    <textarea id="v3-rcg-instructions" rows="2" placeholder="Envía el comprobante con tu usuario..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"></textarea>
+                                </div>
+                                <div class="sm:col-span-2 flex justify-end">
+                                    <button type="submit" data-v3-write="true" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-extrabold transition">Guardar Config Recargas</button>
+                                </div>
+                            </form>
+                        </div>
+                    </section>
                 </div>
 
                 <!-- ==================================================== -->
@@ -1938,6 +2131,193 @@
                             </div>
                         </div>
                     </div>
+
+                    <!-- ==================================================== -->
+                    <!-- WORKSPACE REVENDEDOR + THEME STUDIO PROPUESTA 2      -->
+                    <!-- ==================================================== -->
+                    <section id="v3-reseller-workspace" class="space-y-6 pt-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                            <div>
+                                <h3 class="text-sm sm:text-base font-extrabold text-white flex items-center gap-2">
+                                    <i class="fa-solid fa-palette text-cyan-400"></i>
+                                    <span data-i18n="brand_title">Workspace Marca Blanca &amp; Theme Studio (Propuesta 2)</span>
+                                </h3>
+                                <p class="text-xs text-slate-400" data-i18n="ota_free_notice">Cambiar colores, banner, servidores y métodos es GRATIS por OTA y no requiere recompilar.</p>
+                            </div>
+                            <div class="flex flex-wrap gap-2">
+                                <button id="v3-brand-rollback-btn" type="button" data-v3-write="true" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition">
+                                    <i class="fa-solid fa-rotate-left mr-1"></i>
+                                    <span data-i18n="rollback_theme">Deshacer diseño (3 versiones)</span>
+                                </button>
+                                <button id="v3-brand-save-btn" type="button" data-v3-write="true" class="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-extrabold text-white transition">
+                                    <i class="fa-solid fa-floppy-disk mr-1"></i> Guardar &amp; Publicar OTA
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                            <!-- Columna Izquierda: Config + Theme Studio -->
+                            <div class="lg:col-span-7 space-y-4">
+                                <div class="card-glass rounded-2xl p-5 border border-slate-800 space-y-4 text-xs">
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label class="block font-semibold text-slate-300 mb-1">Modo de servicio</label>
+                                            <select id="v3-service-mode" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-semibold">
+                                                <option value="vip_only" data-i18n="mode_vip_only">Solo VIP</option>
+                                                <option value="hybrid" data-i18n="mode_hybrid">VIP + Free</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label class="block font-semibold text-slate-300 mb-1">Slug página de descarga (<code class="font-mono">/app/:slug</code>)</label>
+                                            <input type="text" id="v3-brand-slug" placeholder="mi-vpn" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                        </div>
+                                    </div>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label class="block font-semibold text-slate-300 mb-1">Nombre de la App (<code class="font-mono">app_name</code>)</label>
+                                            <input type="text" id="v3-theme-app-name" placeholder="Mi VPN Pro" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                                        </div>
+                                        <div>
+                                            <label class="block font-semibold text-slate-300 mb-1">
+                                                Package Name (<code class="font-mono">package_name</code>)
+                                                <span id="v3-package-locked-badge" class="hidden ml-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px]">BLOQUEADO</span>
+                                            </label>
+                                            <input type="text" id="v3-brand-package-name" placeholder="com.miempresa.vpn" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                        </div>
+                                    </div>
+
+                                    <!-- Selección de países/servidores y métodos -->
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label class="block font-semibold text-slate-300 mb-1">Países / Servidores VIP (separados por coma)</label>
+                                            <input type="text" id="v3-brand-countries" placeholder="vip-ar-01, vip-br-01" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                        </div>
+                                        <div>
+                                            <label class="block font-semibold text-slate-300 mb-1">Métodos permitidos (separados por coma)</label>
+                                            <input type="text" id="v3-brand-methods" placeholder="mtd_personal_cf, mtd_claro_ws" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                        </div>
+                                    </div>
+
+                                    <!-- Colores Propuesta 2 (snake_case) -->
+                                    <div class="pt-2 border-t border-slate-800 space-y-2">
+                                        <span class="font-bold text-white block">Paleta Theme Studio (snake_case)</span>
+                                        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                                            <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900 border border-slate-700">
+                                                <input type="color" id="v3-theme-primary-color" value="#00D4FF" class="w-7 h-7 rounded cursor-pointer border-0 bg-transparent">
+                                                <span class="font-mono text-[10px] text-slate-300">primary_color</span>
+                                            </label>
+                                            <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900 border border-slate-700">
+                                                <input type="color" id="v3-theme-secondary-color" value="#0A1628" class="w-7 h-7 rounded cursor-pointer border-0 bg-transparent">
+                                                <span class="font-mono text-[10px] text-slate-300">secondary_color</span>
+                                            </label>
+                                            <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900 border border-slate-700">
+                                                <input type="color" id="v3-theme-background-color" value="#050B18" class="w-7 h-7 rounded cursor-pointer border-0 bg-transparent">
+                                                <span class="font-mono text-[10px] text-slate-300">background_color</span>
+                                            </label>
+                                            <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900 border border-slate-700">
+                                                <input type="color" id="v3-theme-surface-color" value="#0F1A2E" class="w-7 h-7 rounded cursor-pointer border-0 bg-transparent">
+                                                <span class="font-mono text-[10px] text-slate-300">surface_color</span>
+                                            </label>
+                                            <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900 border border-slate-700">
+                                                <input type="color" id="v3-theme-text-color" value="#F8FAFC" class="w-7 h-7 rounded cursor-pointer border-0 bg-transparent">
+                                                <span class="font-mono text-[10px] text-slate-300">text_color</span>
+                                            </label>
+                                            <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900 border border-slate-700">
+                                                <input type="color" id="v3-theme-accent-color" value="#10B981" class="w-7 h-7 rounded cursor-pointer border-0 bg-transparent">
+                                                <span class="font-mono text-[10px] text-slate-300">accent_color</span>
+                                            </label>
+                                        </div>
+                                    </div>
+
+                                    <!-- Enlaces HTTPS -->
+                                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                        <input type="url" id="v3-theme-support-url" placeholder="support_url (https://...)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                        <input type="url" id="v3-theme-telegram-url" placeholder="telegram_url (https://...)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                        <input type="url" id="v3-theme-website-url" placeholder="website_url (https://...)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                    </div>
+
+                                    <!-- Aviso in_app_notice estructurado -->
+                                    <div class="pt-2 border-t border-slate-800 space-y-2">
+                                        <label class="flex items-center gap-2 cursor-pointer font-bold text-slate-200">
+                                            <input type="checkbox" id="v3-notice-enabled" class="w-4 h-4 accent-cyan-500">
+                                            <span>Aviso in-app (<code class="font-mono text-cyan-300">in_app_notice</code>)</span>
+                                        </label>
+                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                            <input type="text" id="v3-notice-title" placeholder="title" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                                            <input type="text" id="v3-notice-cta-label" placeholder="cta_label (ej: Renovar)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                                        </div>
+                                        <input type="text" id="v3-notice-body" placeholder="body (mensaje corto para tus usuarios)" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                                        <input type="url" id="v3-notice-cta-url" placeholder="cta_url (https://...)" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                    </div>
+
+                                    <!-- Banner HTML + Iframe sandbox="" -->
+                                    <div class="pt-2 border-t border-slate-800 space-y-2">
+                                        <label class="block font-bold text-white">Banner HTML (<code class="font-mono text-cyan-300">tunnel_banner</code>) — Preview aislado</label>
+                                        <textarea id="v3-banner-html-input" rows="3" placeholder="<b>Bienvenido a Mi VPN</b><br><small>Soporte 24/7</small>" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-slate-100 font-mono text-[11px]"></textarea>
+                                        <div class="rounded-xl overflow-hidden border border-slate-800 bg-[#060b16] min-h-[110px]">
+                                            <iframe id="v3-banner-preview-frame" sandbox="" title="Vista previa banner revendedor" class="w-full min-h-[110px] border-0 bg-[#060b16]"></iframe>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Columna Derecha: Preview Propuesta 2 + Logo + Compilar APK + CNAME + Cupón -->
+                            <div class="lg:col-span-5 space-y-4 text-xs">
+                                <!-- Vista Previa Interactiva Propuesta 2 -->
+                                <div class="card-glass rounded-2xl p-4 border border-slate-800 space-y-3">
+                                    <div class="flex items-center justify-between">
+                                        <span class="font-bold text-white">Vista Previa Propuesta 2</span>
+                                        <span class="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-mono text-[10px]">En vivo</span>
+                                    </div>
+                                    <div id="v3-theme-studio-preview" class="v3-phone-preview rounded-2xl p-4 border border-slate-800"></div>
+                                </div>
+
+                                <!-- Logo PNG 512x512 + Compilador APK -->
+                                <div class="card-glass rounded-2xl p-4 border border-slate-800 space-y-3">
+                                    <h4 class="font-bold text-white flex items-center gap-2">
+                                        <i class="fa-brands fa-android text-emerald-400"></i> Logo PNG (512×512) &amp; Compilar APK
+                                    </h4>
+                                    <div class="flex items-center gap-3">
+                                        <img id="v3-logo-preview-img" alt="Logo preview" class="w-14 h-14 rounded-xl bg-slate-900 border border-slate-700 object-cover hidden">
+                                        <div class="flex-1">
+                                            <input type="file" id="v3-logo-file-input" accept="image/png,image/jpeg,image/webp" class="w-full text-[11px] text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-amber-500/20 file:px-3 file:py-1.5 file:font-bold file:text-amber-300">
+                                            <p class="text-[10px] text-slate-500 mt-1">Solo PNG/JPEG/WebP (máx 2 MB). SVG bloqueado.</p>
+                                        </div>
+                                    </div>
+                                    <div id="v3-build-cost-notice" class="rounded-xl p-2.5 bg-amber-500/10 border border-amber-500/30 text-amber-200 text-[11px]">
+                                        Cuota de builds: verificando plan...
+                                    </div>
+                                    <button id="v3-compile-apk-btn" type="button" data-v3-write="true" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white font-extrabold transition flex items-center justify-center gap-2">
+                                        <i class="fa-solid fa-hammer"></i>
+                                        <span data-i18n="compile_apk">Compilar APK</span>
+                                    </button>
+                                </div>
+
+                                <!-- Guía CNAME dominio propio -->
+                                <div class="card-glass rounded-2xl p-4 border border-slate-800 space-y-2">
+                                    <h4 class="font-bold text-white flex items-center gap-2">
+                                        <i class="fa-solid fa-globe text-cyan-400"></i> Dominio propio (CNAME)
+                                    </h4>
+                                    <p class="text-[11px] text-slate-400">Apunta tu subdominio al portal de descarga de tu APK:</p>
+                                    <div class="rounded-lg bg-slate-950 border border-slate-800 p-2.5 font-mono text-[10px] text-emerald-300 break-all" id="v3-cname-guide">
+                                        CNAME app.tudominio.com → portal.joif.net (/app/mi-vpn)
+                                    </div>
+                                </div>
+
+                                <!-- Canjear Cupón -->
+                                <div class="card-glass rounded-2xl p-4 border border-slate-800 space-y-2">
+                                    <h4 class="font-bold text-white flex items-center gap-2">
+                                        <i class="fa-solid fa-gift text-amber-400"></i>
+                                        <span data-i18n="redeem_coupon">Canjear cupón</span>
+                                    </h4>
+                                    <form id="v3-redeem-coupon-form" class="flex gap-2">
+                                        <input type="text" id="v3-redeem-coupon-code" required placeholder="CÓDIGO" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono uppercase">
+                                        <button type="submit" data-v3-write="true" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold transition">Canjear</button>
+                                    </form>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
                 </div>
 
                 <!-- TAB 4: AJUSTES Y SEGURIDAD -->
@@ -2452,6 +2832,25 @@
                             </div>
                         </div>
 
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-slate-950/70 border border-cyan-500/20">
+                            <div>
+                                <label class="block font-semibold text-cyan-300 mb-1">Direct Host (<code class="font-mono">direct_host</code>)</label>
+                                <input type="text" id="nodeEditDirectHost" placeholder="ar1.joif.net" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-sky-300 mb-1">CloudFront Host (<code class="font-mono">cloudfront_host</code>)</label>
+                                <input type="text" id="nodeEditCloudfrontHost" placeholder="d123abc.cloudfront.net" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-sky-500">
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-orange-300 mb-1">Cloudflare Host (<code class="font-mono">cloudflare_host</code>)</label>
+                                <input type="text" id="nodeEditCloudflareHost" placeholder="cf-ar1.joif.net" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-orange-500">
+                            </div>
+                            <div>
+                                <label class="block font-semibold text-emerald-300 mb-1">WS Path (<code class="font-mono">ws_path</code>)</label>
+                                <input type="text" id="nodeEditWsPath" placeholder="/ws-joif" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-emerald-500">
+                            </div>
+                        </div>
+
                         <div>
                             <label class="block font-semibold text-slate-300 mb-1">Payload del Nodo (opcional en modo dual)</label>
                             <textarea id="nodeEditPayload" rows="2" placeholder="GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-emerald-200 font-mono text-[11px] focus:outline-none focus:border-cyan-500"></textarea>
@@ -2632,6 +3031,23 @@
                     </div>
                 </div>
 
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-slate-950/70 border border-emerald-500/20">
+                    <div>
+                        <label class="block font-semibold text-cyan-300 mb-1">Ruta requerida (<code class="font-mono">requires_route</code>)</label>
+                        <select id="methodEditRequiresRoute" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-emerald-500">
+                            <option value="any">any</option>
+                            <option value="cloudfront">cloudfront</option>
+                            <option value="cloudflare">cloudflare</option>
+                            <option value="direct">direct</option>
+                            <option value="ssl">ssl</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block font-semibold text-emerald-300 mb-1">Bug Host (<code class="font-mono">bug_host</code>)</label>
+                        <input type="text" id="methodEditBugHost" placeholder="ej. www.operadora.com.ar" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-emerald-500">
+                    </div>
+                </div>
+
                 <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                     <div>
                         <label class="block font-semibold text-slate-300 mb-1">Proxy IP</label>
@@ -2665,15 +3081,28 @@
                         </button>
                     </div>
                     <div class="flex flex-wrap gap-1.5">
-                        <button type="button" data-payload-macro="[crlf]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 font-mono text-[10px] border border-slate-700">[crlf]</button>
-                        <button type="button" data-payload-macro="[host]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 font-mono text-[10px] border border-slate-700">[host]</button>
-                        <button type="button" data-payload-macro="[port]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 font-mono text-[10px] border border-slate-700">[port]</button>
-                        <button type="button" data-payload-macro="[split]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono text-[10px] border border-slate-700">[split]</button>
-                        <button type="button" data-payload-macro="[delay_split]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono text-[10px] border border-slate-700">[delay_split]</button>
+                        <button type="button" data-v3-macro="[host]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 font-mono text-[10px] border border-slate-700">[host]</button>
+                        <button type="button" data-v3-macro="[path]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 font-mono text-[10px] border border-slate-700">[path]</button>
+                        <button type="button" data-v3-macro="[cloudfront]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 font-mono text-[10px] border border-slate-700">[cloudfront]</button>
+                        <button type="button" data-v3-macro="[cloudflare]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-orange-300 font-mono text-[10px] border border-slate-700">[cloudflare]</button>
+                        <button type="button" data-v3-macro="[server_host]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-violet-300 font-mono text-[10px] border border-slate-700">[server_host]</button>
+                        <button type="button" data-v3-macro="[crlf]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 font-mono text-[10px] border border-slate-700">[crlf]</button>
+                        <button type="button" data-v3-macro="[split]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono text-[10px] border border-slate-700">[split]</button>
+                        <button type="button" data-v3-macro="[delay_split]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono text-[10px] border border-slate-700">[delay_split]</button>
+                        <button type="button" data-payload-macro="[port]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono text-[10px] border border-slate-700">[port]</button>
                         <button type="button" data-payload-macro="[ua]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono text-[10px] border border-slate-700">[ua]</button>
                         <button type="button" data-payload-macro="[protocol]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono text-[10px] border border-slate-700">[protocol]</button>
                     </div>
-                    <textarea id="methodEditPayload" rows="4" spellcheck="false" placeholder="GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-emerald-200 font-mono text-[11px] focus:outline-none focus:border-emerald-500"></textarea>
+                    <textarea id="methodEditPayload" rows="4" spellcheck="false" placeholder="GET [path] HTTP/1.1[crlf]Host: [cloudfront][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-emerald-200 font-mono text-[11px] focus:outline-none focus:border-emerald-500"></textarea>
+                    <div class="rounded-xl bg-slate-950/90 border border-slate-800 p-3 space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span class="font-bold text-slate-300">Vista previa resuelta por nodo</span>
+                            <select id="methodPayloadPreviewNode" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono">
+                                <option value="default">Nodo demo (ar1.joif.net)</option>
+                            </select>
+                        </div>
+                        <pre id="methodPayloadResolvedPreview" class="text-[11px] font-mono text-cyan-200 whitespace-pre-wrap break-all"></pre>
+                    </div>
                     <div id="methodPayloadValidationBox" class="hidden"></div>
                 </div>
 
@@ -2884,9 +3313,44 @@
     <!-- ======================================================== -->
     <!-- JAVASCRIPT LOGIC                                         -->
     <!-- ======================================================== -->
+    <!-- MODAL V3: OVERRIDE MANUAL FX ARS / USDT -->
+    <div id="v3-fx-override-modal" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-center justify-center p-4">
+        <div class="card-glass w-full max-w-md rounded-2xl border border-slate-700/80 shadow-2xl overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/80">
+                <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                    <i class="fa-solid fa-dollar-sign text-emerald-400"></i>
+                    <span data-i18n="fx_modal_title">Override manual FX ARS / USDT</span>
+                </h3>
+                <button type="button" id="v3-fx-modal-close" class="text-slate-400 hover:text-white text-lg px-2">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <form id="v3-fx-override-form" class="p-5 space-y-4 text-xs">
+                <p class="text-slate-400" data-i18n="fx_modal_desc">Deja el override vacío para usar la cotización automática de Binance P2P más el spread.</p>
+                <div>
+                    <label class="block font-semibold text-slate-300 mb-1">Override manual (ARS por 1 USDT)</label>
+                    <input type="number" id="v3-fx-manual-input" min="1" step="0.01" placeholder="Ej: 1350 (vacío = Binance auto)" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                </div>
+                <div>
+                    <label class="block font-semibold text-slate-300 mb-1">Spread / Margen (%)</label>
+                    <input type="number" id="v3-fx-spread-input" min="-50" max="50" step="0.1" value="0" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                </div>
+                <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                    <button type="button" id="v3-fx-clear-override-btn" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold">Usar Binance Auto</button>
+                    <div class="flex gap-2">
+                        <button type="button" id="v3-fx-modal-cancel" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold">Cancelar</button>
+                        <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold">Guardar FX</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <script src="/app.js"></script>
     <script src="/catalog-ui.js"></script>
+    <script src="/i18n.js"></script>
     <script src="/users-ui.js"></script>
     <script src="/reseller-ui.js"></script>
+    <script src="/v3-ui.js"></script>
 </body>
 </html>
