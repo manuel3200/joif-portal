@@ -3,6 +3,7 @@
 
   const state = {
     fx: null,
+    tiers: [],
     readOnlyImpersonation: false,
     impersonatedReseller: null,
     logoBase64: '',
@@ -95,6 +96,7 @@
     rateEl.textContent = cur === 'USDT'
       ? `1 USDT ≈ $${rateVal.toLocaleString('es-AR')} ARS · ${srcLabel}${spreadTxt} (${hhmm})`
       : `1 USDT = $${rateVal.toLocaleString('es-AR')} ARS · ${srcLabel}${spreadTxt} (${hhmm})`;
+    refreshTierPriceHints();
   }
 
   function openFxModal() {
@@ -583,6 +585,7 @@
     try {
       const data = await fetchJson('/api/admin/v3/tiers');
       const tiers = data.tiers || [];
+      state.tiers = tiers;
       tbody.textContent = '';
       if (!tiers.length) {
         const tr = createEl('tr');
@@ -591,7 +594,10 @@
         return;
       }
       tiers.forEach((tier) => {
-        const tr = createEl('tr', { className: 'hover:bg-slate-900/50' });
+        const tr = createEl('tr', {
+          className: 'hover:bg-slate-900/50',
+          'data-tier-row': tier.tier_code
+        });
         tr.appendChild(createEl('td', { className: 'py-2 pr-2 font-mono font-bold text-amber-300' }, tier.tier_code));
 
         const priceTd = createEl('td', { className: 'py-2 pr-2' });
@@ -600,7 +606,8 @@
           value: String(tier.price_ars ?? 0),
           min: '0',
           'data-tier-price-ars': tier.tier_code,
-          className: 'w-24 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-[11px]'
+          'data-tier-field': 'price_ars',
+          className: 'v3-tier-input-price bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-[11px]'
         });
         const hint = createEl('div', { className: 'v3-tier-currency-hint text-[10px] text-emerald-400 mt-0.5' });
         priceIn.addEventListener('input', refreshTierPriceHints);
@@ -608,19 +615,20 @@
         priceTd.appendChild(hint);
         tr.appendChild(priceTd);
 
-        const mkNum = (val, width) => createEl('input', {
+        const mkNum = (val, widthClass, field) => createEl('input', {
           type: 'number',
           value: String(val ?? 0),
           min: '0',
-          className: `${width} bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-[11px]`
+          'data-tier-field': field,
+          className: `${widthClass} bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-[11px]`
         });
-        const seatsIn = mkNum(tier.included_seats, 'w-16');
-        const buildsIn = mkNum(tier.build_quota ?? tier.builds_per_month ?? 0, 'w-16');
-        const extraIn = mkNum(tier.extra_build_jcr ?? 2, 'w-16');
+        const seatsIn = mkNum(tier.included_seats, 'v3-tier-input-num', 'included_seats');
+        const buildsIn = mkNum(tier.build_quota ?? tier.builds_per_month ?? 0, 'v3-tier-input-num', 'builds_per_month');
+        const extraIn = mkNum(tier.extra_build_jcr ?? 2, 'v3-tier-input-num', 'extra_build_jcr');
         extraIn.step = '0.1';
-        const trialsIn = mkNum(tier.daily_trials ?? tier.daily_trial_limit ?? 5, 'w-16');
-        const d3In = mkNum(tier.discount_3m_pct ?? 0, 'w-12');
-        const d6In = mkNum(tier.discount_6m_pct ?? 0, 'w-12');
+        const trialsIn = mkNum(tier.daily_trials ?? tier.daily_trial_limit ?? 5, 'v3-tier-input-num', 'daily_trial_limit');
+        const d3In = mkNum(tier.discount_3m_pct ?? 0, 'v3-tier-input-pct', 'discount_3m_pct');
+        const d6In = mkNum(tier.discount_6m_pct ?? 0, 'v3-tier-input-pct', 'discount_6m_pct');
 
         const tdSeats = createEl('td', { className: 'py-2 pr-2' }); tdSeats.appendChild(seatsIn); tr.appendChild(tdSeats);
         const tdBuilds = createEl('td', { className: 'py-2 pr-2' }); tdBuilds.appendChild(buildsIn); tr.appendChild(tdBuilds);
@@ -636,7 +644,11 @@
         tr.appendChild(tdDisc);
 
         const powTd = createEl('td', { className: 'py-2 pr-2 text-center' });
-        const powCb = createEl('input', { type: 'checkbox', className: 'w-4 h-4 accent-cyan-500' });
+        const powCb = createEl('input', {
+          type: 'checkbox',
+          'data-tier-field': 'powered_by_joif',
+          className: 'w-4 h-4 accent-cyan-500'
+        });
         powCb.checked = Boolean(tier.powered_by_joif);
         powTd.appendChild(powCb);
         tr.appendChild(powTd);
@@ -751,7 +763,121 @@
     }
   }
 
+  const TIER_ORDER = ['BASE', 'TYRO', 'CUSTOS', 'QUAESITOR', 'PRAETOR'];
+
+  function readCurrentTiersForPromo() {
+    const tbody = document.getElementById('v3-tiers-tbody');
+    const rows = tbody ? Array.from(tbody.querySelectorAll('tr[data-tier-row]')) : [];
+    let list = [];
+    if (rows.length) {
+      list = rows.map((tr) => {
+        const getNum = (field) => {
+          const el = tr.querySelector(`[data-tier-field="${field}"]`);
+          return Number(el ? el.value : 0) || 0;
+        };
+        const powEl = tr.querySelector('[data-tier-field="powered_by_joif"]');
+        return {
+          tier_code: tr.getAttribute('data-tier-row') || '',
+          price_ars: getNum('price_ars'),
+          included_seats: getNum('included_seats'),
+          builds_per_month: getNum('builds_per_month'),
+          extra_build_jcr: getNum('extra_build_jcr'),
+          daily_trial_limit: getNum('daily_trial_limit'),
+          discount_3m_pct: getNum('discount_3m_pct'),
+          discount_6m_pct: getNum('discount_6m_pct'),
+          powered_by_joif: Boolean(powEl && powEl.checked)
+        };
+      });
+    } else if (Array.isArray(state.tiers) && state.tiers.length) {
+      list = state.tiers.map((t) => ({
+        tier_code: t.tier_code || '',
+        price_ars: Number(t.price_ars ?? 0) || 0,
+        included_seats: Number(t.included_seats ?? 0) || 0,
+        builds_per_month: Number(t.build_quota ?? t.builds_per_month ?? 0) || 0,
+        extra_build_jcr: Number(t.extra_build_jcr ?? 2) || 0,
+        daily_trial_limit: Number(t.daily_trials ?? t.daily_trial_limit ?? 5) || 0,
+        discount_3m_pct: Number(t.discount_3m_pct ?? 0) || 0,
+        discount_6m_pct: Number(t.discount_6m_pct ?? 0) || 0,
+        powered_by_joif: Boolean(t.powered_by_joif)
+      }));
+    }
+
+    return list.sort((a, b) => {
+      const ia = TIER_ORDER.indexOf(a.tier_code);
+      const ib = TIER_ORDER.indexOf(b.tier_code);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+  }
+
+  function buildPlansPromoMessage(tiers) {
+    const lines = [
+      '🚀 *PLANES REVENDEDORES JOIF VPN*',
+      'Tu propia app VPN con panel de gestión y actualizaciones OTA.',
+      ''
+    ];
+    tiers.forEach((t) => {
+      const priceStr = `$${Number(t.price_ars || 0).toLocaleString('es-AR')} ARS/mes`;
+      const brandLabel = t.powered_by_joif ? 'Incluye Powered by JOIF' : '100% Marca Blanca';
+      lines.push(`*${t.tier_code}* — ${priceStr}`);
+      lines.push(`• Asientos incluidos: ${t.included_seats}`);
+      lines.push(`• Builds/mes: ${t.builds_per_month} (extra: ${t.extra_build_jcr} JCr)`);
+      lines.push(`• Trials/día: ${t.daily_trial_limit}`);
+      if (t.discount_3m_pct > 0 || t.discount_6m_pct > 0) {
+        lines.push(`• Descuentos: 3m -${t.discount_3m_pct}% | 6m -${t.discount_6m_pct}%`);
+      }
+      lines.push(`• Marca: ${brandLabel}`);
+      lines.push('');
+    });
+    lines.push('💬 Escribinos para activar tu plan o pedir demo.');
+    return lines.join('\n');
+  }
+
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fallback seguro abajo
+      }
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      ta.style.pointerEvents = 'none';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
   function bindAdminPanel() {
+    const copyPlansBtn = document.getElementById('v3-copy-plans-msg-btn');
+    if (copyPlansBtn && !copyPlansBtn.dataset.v3Bound) {
+      copyPlansBtn.dataset.v3Bound = '1';
+      copyPlansBtn.addEventListener('click', async () => {
+        const tiers = readCurrentTiersForPromo();
+        if (!tiers.length) {
+          showToast('No hay planes V3 cargados todavía. Presiona "Recargar V3".', 'warning');
+          return;
+        }
+        const msg = buildPlansPromoMessage(tiers);
+        const copied = await copyTextToClipboard(msg);
+        if (copied) {
+          showToast('Mensaje de planes copiado al portapapeles', 'success');
+        } else {
+          showToast('No se pudo copiar al portapapeles en este navegador.', 'error');
+        }
+      });
+    }
+
     const reloadBtn = document.getElementById('v3-admin-reload-btn');
     if (reloadBtn && !reloadBtn.dataset.v3Bound) {
       reloadBtn.dataset.v3Bound = '1';
@@ -1110,6 +1236,32 @@
     loadResellerBrand();
   }
 
+  function onTabActivated(tab) {
+    if (tab === 'resellerAdmin') {
+      loadAdminTiers();
+      loadAdminCoupons();
+      loadAdminRechargeConfig();
+      renderFxBar();
+    } else if (tab === 'resellerPortal') {
+      loadResellerBrand();
+      renderFxBar();
+    }
+  }
+
+  function refreshAll() {
+    const role = global.currentAuthSession && global.currentAuthSession.role
+      ? global.currentAuthSession.role
+      : 'admin';
+    renderFxBar();
+    if (role === 'admin') {
+      loadAdminTiers();
+      loadAdminCoupons();
+      loadAdminRechargeConfig();
+    } else {
+      loadResellerBrand();
+    }
+  }
+
   function init() {
     applyI18n();
     renderFxBar();
@@ -1140,6 +1292,8 @@
     loadAdminTiers,
     loadAdminCoupons,
     loadAdminRechargeConfig,
-    loadResellerBrand
+    loadResellerBrand,
+    onTabActivated,
+    refreshAll
   };
 })(window);

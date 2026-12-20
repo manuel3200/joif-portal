@@ -118,6 +118,44 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
     assert.equal(tiersRes.status, 200);
     assert.equal(tiersRes.body.tiers.length, 5);
 
+    const byCode = Object.fromEntries(tiersRes.body.tiers.map((t) => [t.tier_code, t]));
+    const expectedSeeds = {
+      BASE:      { price_ars: 0,     included_seats: 0,  discount_3m_pct: 0,  discount_6m_pct: 0,  build_quota: 0,  extra_build_jcr: 2,   daily_trials: 5,  hwid_reset_limit: 4,  powered_by_joif: 1, can_whitelabel: 0, can_sub_resellers: 0 },
+      TYRO:      { price_ars: 30000, included_seats: 7,  discount_3m_pct: 5,  discount_6m_pct: 10, build_quota: 3,  extra_build_jcr: 2,   daily_trials: 5,  hwid_reset_limit: 4,  powered_by_joif: 1, can_whitelabel: 1, can_sub_resellers: 0 },
+      CUSTOS:    { price_ars: 45000, included_seats: 15, discount_3m_pct: 5,  discount_6m_pct: 10, build_quota: 3,  extra_build_jcr: 1.5, daily_trials: 10, hwid_reset_limit: 4,  powered_by_joif: 0, can_whitelabel: 1, can_sub_resellers: 0 },
+      QUAESITOR: { price_ars: 60000, included_seats: 25, discount_3m_pct: 5,  discount_6m_pct: 10, build_quota: 20, extra_build_jcr: 1,   daily_trials: 15, hwid_reset_limit: 4,  powered_by_joif: 0, can_whitelabel: 1, can_sub_resellers: 0 },
+      PRAETOR:   { price_ars: 75000, included_seats: 40, discount_3m_pct: 10, discount_6m_pct: 20, build_quota: 20, extra_build_jcr: 0.5, daily_trials: 20, hwid_reset_limit: -1, powered_by_joif: 0, can_whitelabel: 1, can_sub_resellers: 1 }
+    };
+    for (const [code, exp] of Object.entries(expectedSeeds)) {
+      const row = byCode[code];
+      assert.ok(row, `Falta tier ${code}`);
+      for (const [col, val] of Object.entries(exp)) {
+        assert.equal(row[col], val, `Seed ${code}.${col}`);
+      }
+    }
+
+    // Persistencia de hwid_reset_limit (-1), can_whitelabel y can_sub_resellers vía PUT /api/admin/v3/tiers/:tierCode
+    const putPraetor = await requestJson(baseUrl, 'PUT', '/api/admin/v3/tiers/PRAETOR', {
+      price_ars: 75000,
+      included_seats: 40,
+      discount_3m_pct: 10,
+      discount_6m_pct: 20,
+      build_quota: 20,
+      extra_build_jcr: 0.5,
+      daily_trials: 20,
+      hwid_reset_limit: -1,
+      powered_by_joif: false,
+      can_whitelabel: true,
+      can_sub_resellers: true
+    }, {
+      Cookie: adminCookie,
+      'X-CSRF-Token': adminCsrf
+    });
+    assert.equal(putPraetor.status, 200);
+    assert.equal(putPraetor.body.tier.hwid_reset_limit, -1);
+    assert.equal(putPraetor.body.tier.can_whitelabel, 1);
+    assert.equal(putPraetor.body.tier.can_sub_resellers, 1);
+
     const ovrRes = await requestJson(baseUrl, 'PUT', '/api/admin/v3/resellers/res_amigo_1/override', {
       tier_code: 'PRAETOR',
       custom_seats: 10,
@@ -352,6 +390,9 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
         extra_credit_discount_pct: 5
       }, h2);
       assert.equal(tRes.status, 200);
+      assert.equal(tRes.body.tier.hwid_reset_limit, 5);
+      assert.equal(tRes.body.tier.can_whitelabel, 1);
+      assert.equal(tRes.body.tier.can_sub_resellers, 0);
       const tierCall = auspexCalls.at(-1);
       assert.equal(tierCall.method, 'PATCH');
       assert.equal(tierCall.reqPath, '/api/v1/admin/reseller-plans/TYRO');
@@ -712,6 +753,25 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
       assert.equal(workerCalls.length, 2);
       assert.equal(workerCalls[1].body.ui_theme.primary_color, '#abcdef');
       assert.equal(workerCalls[1].body.ui_theme.show_powered_by_joif, true);
+
+      // Sync OTA al Worker incluso con countries=[] y methods=[] vacíos
+      const emptyNodesBrand = await requestJson(url4, 'PUT', '/api/reseller/v3/brand', {
+        app_name: 'SecVPN EmptyNodes',
+        slug: 'secvpn-app',
+        package_name: 'com.sec.vpn',
+        service_mode: 'VIP_ONLY',
+        countries: [],
+        methods: [],
+        banner_html: '<b>Aviso OTA</b>',
+        ui_theme: { primaryColor: '#224466' }
+      }, rh);
+      assert.equal(emptyNodesBrand.status, 200);
+      assert.equal(workerCalls.length, 3);
+      assert.deepEqual(workerCalls[2].body.enabled_server_ids, []);
+      assert.deepEqual(workerCalls[2].body.enabled_method_ids, []);
+      assert.equal(workerCalls[2].body.ui_theme.app_name, 'SecVPN EmptyNodes');
+      assert.equal(workerCalls[2].body.ui_theme.primary_color, '#224466');
+      assert.equal(workerCalls[2].body.tunnel_banner, '<b>Aviso OTA</b>');
 
       // Sec #13: /app/:slug rechaza http:// (exige https://)
       await bundle4.database.query(

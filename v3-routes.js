@@ -440,7 +440,7 @@ function mountV3Routes({
         : Math.round(Number(body.extra_build_jcr ?? 2) * 1000);
       const extraBuildJcr = Number((extraBuildMilles / 1000).toFixed(3));
       const dailyTrials = Number(body.daily_trial_limit ?? body.daily_trials ?? 5);
-      const hwidResetLimit = Number(body.hwid_reset_limit ?? body.hwid_resets ?? 3);
+      const hwidResetLimit = Number(body.hwid_reset_limit ?? body.hwid_resets ?? 4);
       const extraSeatDiscount = Number(body.extra_seat_discount_pct ?? body.extra_credit_discount_pct ?? 0);
       const showPoweredRaw = body.show_powered_by_joif !== undefined ? body.show_powered_by_joif : body.powered_by_joif;
       const forcePowered = tierCode === 'BASE' || tierCode === 'TYRO';
@@ -450,9 +450,10 @@ function mountV3Routes({
         : tierCode !== 'BASE';
       const canSubResellers = body.can_sub_resellers !== undefined
         ? Boolean(body.can_sub_resellers)
-        : (tierCode === 'QUAESITOR' || tierCode === 'PRAETOR');
+        : tierCode === 'PRAETOR';
 
-      if ([priceArs, includedSeats, discount3m, discount6m, buildQuota, extraBuildMilles, dailyTrials, hwidResetLimit, extraSeatDiscount].some((n) => !Number.isFinite(n) || n < 0) ||
+      if ([priceArs, includedSeats, discount3m, discount6m, buildQuota, extraBuildMilles, dailyTrials, extraSeatDiscount].some((n) => !Number.isFinite(n) || n < 0) ||
+          !Number.isFinite(hwidResetLimit) || hwidResetLimit < -1 ||
           [discount3m, discount6m].some((n) => n > 100) || extraSeatDiscount > 80 || priceArs > 1e9 || includedSeats > 100000 || buildQuota > 1000 || dailyTrials > 1000 || hwidResetLimit > 1000) {
         return res.status(400).json({ error: 'Parámetros numéricos inválidos.' });
       }
@@ -487,9 +488,13 @@ function mountV3Routes({
         `UPDATE reseller_tiers
          SET price_ars = ?, included_seats = ?, discount_3m_pct = ?, discount_6m_pct = ?,
              build_quota = ?, extra_build_jcr = ?, daily_trials = ?, extra_credit_discount_pct = ?,
-             powered_by_joif = ?, updated_at_ms = ?
+             hwid_reset_limit = ?, powered_by_joif = ?, can_whitelabel = ?, can_sub_resellers = ?, updated_at_ms = ?
          WHERE tier_code = ?`,
-        [priceArs, includedSeats, discount3m, discount6m, buildQuota, extraBuildJcr, dailyTrials, extraSeatDiscount, poweredByJoif, Date.now(), tierCode]
+        [
+          priceArs, includedSeats, discount3m, discount6m, buildQuota, extraBuildJcr, dailyTrials,
+          extraSeatDiscount, hwidResetLimit, poweredByJoif, canWhitelabel ? 1 : 0, canSubResellers ? 1 : 0,
+          Date.now(), tierCode
+        ]
       );
       await logAudit('tier.update', { actor: 'admin', tierCode, priceArs, includedSeats });
       const updated = await db.query('SELECT * FROM reseller_tiers WHERE tier_code = ?', [tierCode]);
@@ -1157,7 +1162,7 @@ function mountV3Routes({
       const baseUrlWorker = String(process.env.CLOUDFLARE_WORKER_URL || process.env.CATALOG_API_URL || '').trim().replace(/\/+$/, '');
       const enabledServerIds = Array.isArray(b.countries) ? b.countries : JSON.parse(existing?.countries_json || '[]');
       const enabledMethodIds = Array.isArray(b.methods) ? b.methods : JSON.parse(existing?.methods_json || '[]');
-      if (baseUrlWorker && (enabledServerIds.length > 0 || enabledMethodIds.length > 0)) {
+      if (baseUrlWorker) {
         const workerToken = String(process.env.CLOUDFLARE_WORKER_ADMIN_TOKEN || '').trim();
         if (!workerToken) {
           return sendV3Error(res, 503, 'Token de administración del Worker no configurado.');

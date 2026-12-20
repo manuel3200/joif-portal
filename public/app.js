@@ -570,6 +570,7 @@ function showAdminView() {
     if (isAdminRole) {
         switchAdminTab('auspexOverview');
         loadAdminData();
+        window.JoifV3UI?.refreshAll?.();
     } else {
         switchAdminTab('resellerPortal');
     }
@@ -680,6 +681,7 @@ function switchAdminTab(tab) {
     if (window.ResellerUI && typeof window.ResellerUI.onTabActivated === 'function') {
         window.ResellerUI.onTabActivated(tab);
     }
+    window.JoifV3UI?.onTabActivated?.(tab);
 }
 
 // --------------------------------------------------------

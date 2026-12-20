@@ -281,24 +281,39 @@ function createDatabase(options = {}) {
         extra_build_jcr REAL NOT NULL DEFAULT 2.0,
         daily_trials INTEGER NOT NULL DEFAULT 5,
         extra_credit_discount_pct REAL NOT NULL DEFAULT 0,
+        hwid_reset_limit INTEGER NOT NULL DEFAULT 4,
         powered_by_joif INTEGER NOT NULL DEFAULT 1,
+        can_whitelabel INTEGER NOT NULL DEFAULT 0,
+        can_sub_resellers INTEGER NOT NULL DEFAULT 0,
         updated_at_ms INTEGER NOT NULL
       );
     `);
 
+    const tierCols = await query('PRAGMA table_info(reseller_tiers)');
+    const tierColNames = new Set((tierCols.rows || []).map((c) => c.name));
+    if (!tierColNames.has('hwid_reset_limit')) {
+      await query('ALTER TABLE reseller_tiers ADD COLUMN hwid_reset_limit INTEGER NOT NULL DEFAULT 4');
+    }
+    if (!tierColNames.has('can_whitelabel')) {
+      await query('ALTER TABLE reseller_tiers ADD COLUMN can_whitelabel INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!tierColNames.has('can_sub_resellers')) {
+      await query('ALTER TABLE reseller_tiers ADD COLUMN can_sub_resellers INTEGER NOT NULL DEFAULT 0');
+    }
+
     const nowMs = Date.now();
     const defaultTiers = [
-      ['BASE', 'Nivel 0 Base', 0, 0, 0, 0, 0, 2.0, 5, 0, 1],
-      ['TYRO', 'TYRO', 15000, 10, 10, 15, 3, 2.0, 5, 0, 1],
-      ['CUSTOS', 'CUSTOS', 30000, 25, 10, 15, 3, 1.5, 10, 5, 0],
-      ['QUAESITOR', 'QUAESITOR', 55000, 50, 12, 18, 20, 1.0, 15, 10, 0],
-      ['PRAETOR', 'PRAETOR', 95000, 100, 15, 20, 20, 0.5, 20, 15, 0]
+      ['BASE', 'Nivel 0 Base', 0, 0, 0, 0, 0, 2.0, 5, 0, 4, 1, 0, 0],
+      ['TYRO', 'TYRO', 30000, 7, 5, 10, 3, 2.0, 5, 0, 4, 1, 1, 0],
+      ['CUSTOS', 'CUSTOS', 45000, 15, 5, 10, 3, 1.5, 10, 5, 4, 0, 1, 0],
+      ['QUAESITOR', 'QUAESITOR', 60000, 25, 5, 10, 20, 1.0, 15, 10, 4, 0, 1, 0],
+      ['PRAETOR', 'PRAETOR', 75000, 40, 10, 20, 20, 0.5, 20, 15, -1, 0, 1, 1]
     ];
     for (const t of defaultTiers) {
       await query(
         `INSERT OR IGNORE INTO reseller_tiers
-         (tier_code, display_name, price_ars, included_seats, discount_3m_pct, discount_6m_pct, build_quota, extra_build_jcr, daily_trials, extra_credit_discount_pct, powered_by_joif, updated_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (tier_code, display_name, price_ars, included_seats, discount_3m_pct, discount_6m_pct, build_quota, extra_build_jcr, daily_trials, extra_credit_discount_pct, hwid_reset_limit, powered_by_joif, can_whitelabel, can_sub_resellers, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [...t, nowMs]
       );
     }

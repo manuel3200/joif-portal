@@ -52,3 +52,17 @@ body.v3-readonly-mode [data-v3-write="true"] {
   opacity: 0.45 !important;
   cursor: not-allowed !important;
 }
+
+/* Editor de Planes V3: anchos explícitos para las 9 columnas */
+.v3-tier-input-price {
+  width: 5.5rem;
+  min-width: 5.5rem;
+}
+.v3-tier-input-num {
+  width: 3.5rem;
+  min-width: 3.5rem;
+}
+.v3-tier-input-pct {
+  width: 3rem;
+  min-width: 3rem;
+}
