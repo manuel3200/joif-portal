@@ -322,7 +322,8 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
       KEYSTORE_MASTER_SECRET: process.env.KEYSTORE_MASTER_SECRET,
       GITHUB_CALLBACK_SECRET: process.env.GITHUB_CALLBACK_SECRET,
       GITHUB_TOKEN: process.env.GITHUB_TOKEN,
-      GITHUB_WL_REPO: process.env.GITHUB_WL_REPO
+      GITHUB_WL_REPO: process.env.GITHUB_WL_REPO,
+      PORTAL_PUBLIC_URL: process.env.PORTAL_PUBLIC_URL
     };
     process.env.CLOUDFLARE_WORKER_URL = workerUrl;
     process.env.CLOUDFLARE_WORKER_ADMIN_TOKEN = 'worker-admin-token-super-secret-12345';
@@ -331,6 +332,7 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
     process.env.GITHUB_CALLBACK_SECRET = 'gh-callback-secret-super-secure-123456';
     delete process.env.GITHUB_TOKEN;
     delete process.env.GITHUB_WL_REPO;
+    delete process.env.PORTAL_PUBLIC_URL;
 
     const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-v3-contract-'));
     const bundle2 = createApp({
@@ -491,7 +493,7 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
         service_mode: 'VIP_AND_FREE',
         countries: ['us-1'],
         methods: ['ws-ssl'],
-        ui_theme: { primaryColor: '#123456', show_powered_by_joif: false },
+        ui_theme: { primaryColor: '#123456', show_powered_by_joif: false, logo_url: 'https://cdn.joif.net/ctrvpn-logo.png' },
         in_app_notice: 'Mantenimiento programado'
       }, rh);
       assert.equal(brandRes.status, 200);
@@ -529,7 +531,18 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
       assert.equal(consumeCall.reqPath, '/api/v1/admin/resellers/res_ctr_1/apk-builds/consume');
       assert.ok(consumeCall.opts.headers['X-Idempotency-Key']);
       assert.equal(dispatchCalls.length, 1);
-      assert.equal(dispatchCalls[0].payload.inputs.job_id, buildRes.body.job_id);
+      const inputs1 = dispatchCalls[0].payload.inputs;
+      assert.equal(inputs1.job_id, buildRes.body.job_id);
+      assert.equal(inputs1.reseller_id, 'res_ctr_1');
+      assert.equal(inputs1.package_name, 'com.ctr.vpn');
+      assert.equal(inputs1.app_name, 'CtrVPN');
+      assert.equal(inputs1.version_name, '1.2.3');
+      assert.equal(inputs1.version_code, '1');
+      assert.equal(inputs1.worker_url, workerUrl);
+      assert.equal(inputs1.portal_callback_url, `https://panel.joif.net/api/internal/v3/apk-builds/${buildRes.body.job_id}/status`);
+      assert.equal(inputs1.logo_url, 'https://cdn.joif.net/ctrvpn-logo.png');
+      assert.equal(typeof inputs1.logo_base64, 'string');
+      assert.ok(inputs1.logo_base64.length > 0 && inputs1.logo_base64.length <= 45000);
 
       // Verificar keystore PKCS12 cifrado AES-256-GCM en BD
       const brandRow = await bundle2.database.query('SELECT keystore_enc, logo_png_base64 FROM reseller_brand_configs WHERE auspex_reseller_id = ?', ['res_ctr_1']);
@@ -562,6 +575,51 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
       assert.equal(jobRow.rows[0].status, 'SUCCESS');
       assert.equal(jobRow.rows[0].apk_url, 'https://downloads.joif.net/ctrvpn-1.2.3.apk');
       assert.equal(jobRow.rows[0].apk_sha256, sha);
+
+      // 7j. Segundo build: version_code auto-incrementado ('2'), PORTAL_PUBLIC_URL custom y fallback de download_url en callback SUCCESS
+      process.env.CLOUDFLARE_WORKER_URL = 'https://api.joif.net/';
+      process.env.PORTAL_PUBLIC_URL = 'https://portal.joif.net/';
+      const buildRes2 = await requestJson(url2, 'POST', '/api/reseller/v3/apk/build', {
+        version_name: '1.2.4'
+      }, rh);
+      assert.equal(buildRes2.status, 202);
+      assert.equal(dispatchCalls.length, 2);
+      const inputs2 = dispatchCalls[1].payload.inputs;
+      assert.equal(inputs2.job_id, buildRes2.body.job_id);
+      assert.equal(inputs2.version_code, '2');
+      assert.equal(inputs2.worker_url, 'https://api.joif.net');
+      assert.equal(inputs2.portal_callback_url, `https://portal.joif.net/api/internal/v3/apk-builds/${buildRes2.body.job_id}/status`);
+
+      // Tercer build con version_code explícito
+      const buildRes3 = await requestJson(url2, 'POST', '/api/reseller/v3/apk/build', {
+        version_name: '2.0.0',
+        version_code: 10
+      }, rh);
+      assert.equal(buildRes3.status, 202);
+      assert.equal(dispatchCalls[2].payload.inputs.version_code, '10');
+
+      const sha2 = 'b'.repeat(64);
+      const cbFallback = await requestJson(url2, 'POST', `/api/internal/v3/apk-builds/${buildRes2.body.job_id}/status`, {
+        status: 'SUCCESS',
+        sha256: sha2
+      }, { Authorization: 'Bearer gh-callback-secret-super-secure-123456' });
+      assert.equal(cbFallback.status, 200);
+      const expectedFallbackUrl = 'https://api.joif.net/api/v1/apk/download?tenant=res_ctr_1';
+      assert.equal(cbFallback.body.download_url, expectedFallbackUrl);
+
+      const jobRow2 = await bundle2.database.query('SELECT status, apk_url, apk_sha256 FROM apk_build_jobs WHERE job_id = ?', [buildRes2.body.job_id]);
+      assert.equal(jobRow2.rows[0].status, 'SUCCESS');
+      assert.equal(jobRow2.rows[0].apk_url, expectedFallbackUrl);
+      assert.equal(jobRow2.rows[0].apk_sha256, sha2);
+
+      const brandAfterFallback = await bundle2.database.query('SELECT latest_apk_url, latest_apk_version, latest_apk_sha256 FROM reseller_brand_configs WHERE auspex_reseller_id = ?', ['res_ctr_1']);
+      assert.equal(brandAfterFallback.rows[0].latest_apk_url, expectedFallbackUrl);
+      assert.equal(brandAfterFallback.rows[0].latest_apk_version, '1.2.4');
+      assert.equal(brandAfterFallback.rows[0].latest_apk_sha256, sha2);
+
+      const publicPageRes = await requestJson(url2, 'GET', '/app/ctrvpn');
+      assert.equal(publicPageRes.status, 200);
+      assert.ok(String(publicPageRes.body).includes(expectedFallbackUrl));
     } finally {
       for (const [k, v] of Object.entries(prevEnv)) {
         if (v === undefined) delete process.env[k];

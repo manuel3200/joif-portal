@@ -1375,14 +1375,47 @@ function mountV3Routes({
         }
       }
 
+      const rawVersionCode = req.body?.version_code;
+      const parsedVersionCode = (typeof rawVersionCode === 'number' || (typeof rawVersionCode === 'string' && /^\d+$/.test(rawVersionCode.trim())))
+        ? Number(rawVersionCode)
+        : NaN;
+      let versionCode;
+      if (Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0) {
+        versionCode = String(parsedVersionCode);
+      } else {
+        const cntRes = await db.query('SELECT COUNT(*) AS cnt FROM apk_build_jobs WHERE auspex_reseller_id = ?', [resellerId]);
+        const cntRow = cntRes.rows && cntRes.rows[0];
+        versionCode = String((Number(cntRow?.cnt) || 0) + 1);
+      }
+
+      const workerUrl = String(process.env.CLOUDFLARE_WORKER_URL || process.env.CATALOG_API_URL || 'https://api.joif.net').trim().replace(/\/+$/, '');
+      const portalPublicUrl = String(process.env.PORTAL_PUBLIC_URL || 'https://panel.joif.net').trim().replace(/\/+$/, '');
+      const portalCallbackUrl = `${portalPublicUrl}/api/internal/v3/apk-builds/${jobId}/status`;
+
+      let logoUrl = '';
+      try {
+        const parsedTheme = JSON.parse(brand.ui_theme_json || '{}');
+        const candidateLogoUrl = String(parsedTheme?.logo_url ?? parsedTheme?.logoUrl ?? '').trim();
+        if (candidateLogoUrl && /^https:\/\/[^\s"'<>`]{1,280}$/i.test(candidateLogoUrl)) {
+          logoUrl = candidateLogoUrl;
+        }
+      } catch {
+        logoUrl = '';
+      }
+
       const dispatchPayload = {
         ref: ghRef,
         inputs: {
-          job_id: jobId,
-          reseller_id: resellerId,
-          package_name: brand.package_name,
-          app_name: brand.app_name || 'JOIF VPN',
-          version_name: versionName
+          job_id: String(jobId),
+          reseller_id: String(resellerId),
+          package_name: String(brand.package_name),
+          app_name: String(brand.app_name || 'JOIF VPN'),
+          version_name: String(versionName),
+          version_code: String(versionCode),
+          worker_url: String(workerUrl),
+          portal_callback_url: String(portalCallbackUrl),
+          logo_url: String(logoUrl || ''),
+          logo_base64: (logoPngBase64 && logoPngBase64.length <= 45000) ? String(logoPngBase64) : ''
         }
       };
 
@@ -1476,10 +1509,13 @@ function mountV3Routes({
         return res.status(404).json({ error: 'Build job no encontrado.' });
       }
 
+      const baseUrlWorker = String(process.env.CLOUDFLARE_WORKER_URL || process.env.CATALOG_API_URL || 'https://api.joif.net').trim().replace(/\/+$/, '');
+      const effectiveDownloadUrl = downloadUrl || (status === 'SUCCESS' && baseUrlWorker ? `${baseUrlWorker}/api/v1/apk/download?tenant=${encodeURIComponent(job.auspex_reseller_id)}` : null);
+
       const now = Date.now();
       await db.query(
         'UPDATE apk_build_jobs SET status = ?, apk_url = COALESCE(?, apk_url), apk_sha256 = COALESCE(?, apk_sha256), updated_at_ms = ? WHERE job_id = ?',
-        [status, downloadUrl, sha256, now, jobId]
+        [status, effectiveDownloadUrl, sha256, now, jobId]
       );
       if (status === 'SUCCESS') {
         await db.query(
@@ -1489,11 +1525,11 @@ function mountV3Routes({
                latest_apk_version = ?,
                updated_at_ms = ?
            WHERE auspex_reseller_id = ?`,
-          [downloadUrl, sha256, job.version_name, now, job.auspex_reseller_id]
+          [effectiveDownloadUrl, sha256, job.version_name, now, job.auspex_reseller_id]
         );
       }
 
-      res.json({ ok: true, job_id: jobId, status, download_url: downloadUrl, sha256 });
+      res.json({ ok: true, job_id: jobId, status, download_url: effectiveDownloadUrl, sha256 });
     } catch (err) {
       return sendV3Error(res, 500, 'Error al actualizar estado de compilación.', err);
     }
