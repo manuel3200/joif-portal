@@ -2012,6 +2012,49 @@
                                 </div>
                             </form>
                         </div>
+
+                        <!-- Aviso Global de Emergencia (Admin) -->
+                        <div id="v3-emergency-notice-card" class="card-glass rounded-2xl p-5 border border-rose-500/30 space-y-4">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <h4 class="text-sm font-bold text-white flex items-center gap-2">
+                                    <i class="fa-solid fa-triangle-exclamation text-rose-400"></i>
+                                    <span>Aviso Global de Emergencia</span>
+                                </h4>
+                                <span id="v3-emg-status-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold border border-slate-700 bg-slate-800 text-slate-300">Desactivado</span>
+                            </div>
+                            <form id="v3-emergency-notice-form" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                                <label class="sm:col-span-2 flex items-center gap-2 cursor-pointer font-bold text-slate-200">
+                                    <input type="checkbox" id="v3-emg-enabled" class="w-4 h-4 accent-rose-500">
+                                    <span>Activar aviso global de emergencia en apps</span>
+                                </label>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Alcance</label>
+                                    <select id="v3-emg-scope" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-semibold">
+                                        <option value="ALL_APKS">Todas las APKs (JOIF + Marca Blanca)</option>
+                                        <option value="JOIF_ONLY">Solo app oficial JOIF</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Título (<code class="font-mono">title</code>)</label>
+                                    <input type="text" id="v3-emg-title" maxlength="120" placeholder="Mantenimiento programado" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                                </div>
+                                <div class="sm:col-span-2">
+                                    <label class="block font-semibold text-slate-300 mb-1">Mensaje (<code class="font-mono">body</code>)</label>
+                                    <textarea id="v3-emg-body" rows="2" maxlength="500" placeholder="Estamos realizando tareas de mantenimiento..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"></textarea>
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">Etiqueta CTA (<code class="font-mono">cta_label</code>)</label>
+                                    <input type="text" id="v3-emg-cta-label" maxlength="60" placeholder="Ver estado" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                                </div>
+                                <div>
+                                    <label class="block font-semibold text-slate-300 mb-1">URL CTA (<code class="font-mono">cta_url</code>)</label>
+                                    <input type="url" id="v3-emg-cta-url" placeholder="https://..." class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                </div>
+                                <div class="sm:col-span-2 flex justify-end">
+                                    <button type="submit" id="v3-emg-save-btn" data-v3-write="true" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold transition">Guardar Aviso de Emergencia</button>
+                                </div>
+                            </form>
+                        </div>
                     </section>
                 </div>
 
@@ -2320,6 +2363,95 @@
                                         <input type="text" id="v3-redeem-coupon-code" required placeholder="CÓDIGO" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono uppercase">
                                         <button type="submit" data-v3-write="true" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold transition">Canjear</button>
                                     </form>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Centro de Recargas V3 (Tasa congelada 30m) + Extracto CSV -->
+                        <div id="v3-recharge-box" class="card-glass rounded-2xl p-5 border border-cyan-500/30 space-y-4 text-xs">
+                            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                                <div>
+                                    <h4 class="text-sm font-bold text-white flex items-center gap-2">
+                                        <i class="fa-solid fa-coins text-amber-400"></i>
+                                        <span>Centro de Recargas V3 (Tasa congelada 30 min)</span>
+                                    </h4>
+                                    <p id="v3-recharge-fx-info" class="text-[11px] text-slate-400 mt-0.5">Cargando datos de pago y cotización...</p>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <button type="button" id="v3-download-extract-btn" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-emerald-300 transition flex items-center gap-1.5">
+                                        <i class="fa-solid fa-file-csv"></i>
+                                        <span>Descargar Extracto CSV</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                                <!-- Datos de pago configurados por admin -->
+                                <div class="lg:col-span-6 space-y-2.5">
+                                    <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <span class="text-slate-400 font-semibold">CBU / Alias (ARS)</span>
+                                            <span id="v3-rcg-info-cbu" class="font-mono text-white font-bold select-all">—</span>
+                                        </div>
+                                        <div class="flex items-center justify-between gap-2">
+                                            <span class="text-slate-400 font-semibold">USDT BEP20</span>
+                                            <span id="v3-rcg-info-bep20" class="font-mono text-cyan-300 break-all text-right select-all">—</span>
+                                        </div>
+                                        <div class="flex items-center justify-between gap-2">
+                                            <span class="text-slate-400 font-semibold">USDT TRC20</span>
+                                            <span id="v3-rcg-info-trc20" class="font-mono text-emerald-300 break-all text-right select-all">—</span>
+                                        </div>
+                                    </div>
+                                    <div id="v3-rcg-info-qr-wrap" class="hidden flex items-center gap-3 p-3 rounded-xl bg-slate-950/70 border border-slate-800">
+                                        <img id="v3-rcg-info-qr-img" alt="QR de pago" class="w-24 h-24 rounded-lg bg-white p-1 object-contain">
+                                        <span class="text-[11px] text-slate-400">Escaneá este QR para transferir el monto cotizado.</span>
+                                    </div>
+                                    <p id="v3-rcg-info-instructions" class="text-[11px] text-slate-300 whitespace-pre-line"></p>
+                                </div>
+
+                                <!-- Cotizador 30 min + Confirmar solicitud -->
+                                <div class="lg:col-span-6 space-y-3">
+                                    <form id="v3-topup-quote-form" class="space-y-3">
+                                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                            <div>
+                                                <label class="block font-semibold text-slate-300 mb-1">Moneda</label>
+                                                <select id="v3-quote-currency" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-semibold">
+                                                    <option value="ARS">ARS</option>
+                                                    <option value="USDT">USDT</option>
+                                                </select>
+                                            </div>
+                                            <div class="sm:col-span-2">
+                                                <label class="block font-semibold text-slate-300 mb-1">Monto a recargar</label>
+                                                <input type="number" id="v3-quote-amount" min="1" step="any" required placeholder="Ej: 15000 o 10" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                            </div>
+                                        </div>
+                                        <button type="submit" id="v3-quote-submit-btn" data-v3-write="true" class="w-full py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold transition">
+                                            Cotizar (30 min)
+                                        </button>
+                                    </form>
+
+                                    <div id="v3-quote-result" class="hidden rounded-xl p-3.5 bg-slate-950 border border-emerald-500/40 space-y-3">
+                                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                                            <div>
+                                                <span class="text-slate-400 block">Tasa congelada</span>
+                                                <span id="v3-quote-rate" class="font-mono font-bold text-white">—</span>
+                                            </div>
+                                            <div>
+                                                <span class="text-slate-400 block">JCr estimados</span>
+                                                <span id="v3-quote-jcr" class="font-mono font-bold text-emerald-300">—</span>
+                                            </div>
+                                            <div>
+                                                <span class="text-slate-400 block">Expira (UTC-3)</span>
+                                                <span id="v3-quote-expires" class="font-mono font-bold text-amber-300">—</span>
+                                            </div>
+                                        </div>
+                                        <form id="v3-topup-confirm-form" class="flex flex-col sm:flex-row gap-2">
+                                            <input type="text" id="v3-confirm-receipt-ref" required maxlength="120" placeholder="N° comprobante / referencia" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                                            <button type="submit" id="v3-confirm-submit-btn" data-v3-write="true" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold transition whitespace-nowrap">
+                                                Confirmar solicitud
+                                            </button>
+                                        </form>
+                                    </div>
                                 </div>
                             </div>
                         </div>

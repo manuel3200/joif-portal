@@ -190,7 +190,7 @@
       const role = window.currentAuthSession?.role || 'reseller';
 
       if ($('resellerPortalBalance')) $('resellerPortalBalance').textContent = fmtJcr(r.balance_milles);
-      if ($('resellerPortalTier')) $('resellerPortalTier').textContent = `Nivel: ${r.tier_level || 'BRONCE'} · Reseller ID: ${r.reseller_id || '—'}`;
+      if ($('resellerPortalTier')) $('resellerPortalTier').textContent = `Nivel: ${r.plan_code || r.tier_code || r.tier_level || 'BASE'} · Reseller ID: ${r.reseller_id || '—'}`;
       if ($('resellerPortalSeats')) $('resellerPortalSeats').textContent = `${Number(data.active_seats_count || 0)} / ${Number(r.max_active_seats || 50)}`;
 
       const tl = data.traffic_light || {};

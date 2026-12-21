@@ -7,6 +7,7 @@
     readOnlyImpersonation: false,
     impersonatedReseller: null,
     logoBase64: '',
+    activeQuote: null,
     previewNodes: [
       {
         id: 'default',
@@ -763,6 +764,107 @@
     }
   }
 
+  function formatArgentinaDateTime(ms) {
+    if (!ms) return '—';
+    try {
+      const d = new Date(Number(ms));
+      const fmt = new Intl.DateTimeFormat('es-AR', {
+        timeZone: 'America/Argentina/Buenos_Aires',
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      });
+      return `${fmt.format(d)} (UTC-3)`;
+    } catch {
+      if (global.JoifI18n && typeof global.JoifI18n.formatArgentinaTime === 'function') {
+        return `${global.JoifI18n.formatArgentinaTime(ms)} (UTC-3)`;
+      }
+      return '—';
+    }
+  }
+
+  function updateEmergencyBadge(enabled) {
+    const badge = document.getElementById('v3-emg-status-badge');
+    if (!badge) return;
+    if (enabled) {
+      badge.textContent = 'Activo';
+      badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold border border-rose-500/40 bg-rose-500/20 text-rose-200';
+    } else {
+      badge.textContent = 'Desactivado';
+      badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold border border-slate-700 bg-slate-800 text-slate-300';
+    }
+  }
+
+  async function loadAdminEmergencyNotice() {
+    const card = document.getElementById('v3-emergency-notice-card');
+    if (!card) return;
+    try {
+      const data = await fetchJson('/api/admin/v3/emergency-notice');
+      const n = data.notice || {};
+      const enabledEl = document.getElementById('v3-emg-enabled');
+      const scopeEl = document.getElementById('v3-emg-scope');
+      const titleEl = document.getElementById('v3-emg-title');
+      const bodyEl = document.getElementById('v3-emg-body');
+      const ctaLabelEl = document.getElementById('v3-emg-cta-label');
+      const ctaUrlEl = document.getElementById('v3-emg-cta-url');
+
+      if (enabledEl) enabledEl.checked = Boolean(n.enabled);
+      if (scopeEl) scopeEl.value = n.scope === 'JOIF_ONLY' ? 'JOIF_ONLY' : 'ALL_APKS';
+      if (titleEl) titleEl.value = n.title || '';
+      if (bodyEl) bodyEl.value = n.body || n.message || '';
+      if (ctaLabelEl) ctaLabelEl.value = n.cta_label || '';
+      if (ctaUrlEl) ctaUrlEl.value = n.cta_url || '';
+      updateEmergencyBadge(Boolean(n.enabled));
+    } catch {
+      // Silencioso cuando no está logueado como admin
+    }
+  }
+
+  async function loadResellerRechargeInfo() {
+    const box = document.getElementById('v3-recharge-box');
+    if (!box) return;
+    try {
+      const data = await fetchJson('/api/reseller/v3/recharge-info');
+      const cfg = data.config || {};
+      const fx = data.fx || null;
+      const setTxt = (id, v) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = v || '—';
+      };
+      setTxt('v3-rcg-info-cbu', cfg.recharge_cbu_alias);
+      setTxt('v3-rcg-info-bep20', cfg.recharge_usdt_bep20);
+      setTxt('v3-rcg-info-trc20', cfg.recharge_usdt_trc20);
+
+      const qrWrap = document.getElementById('v3-rcg-info-qr-wrap');
+      const qrImg = document.getElementById('v3-rcg-info-qr-img');
+      const qrUrl = String(cfg.recharge_qr_url || '').trim();
+      if (qrWrap && qrImg) {
+        if (/^https:\/\/[^\s"'<>`]+$/i.test(qrUrl)) {
+          qrImg.src = qrUrl;
+          qrWrap.classList.remove('hidden');
+        } else {
+          qrImg.removeAttribute('src');
+          qrWrap.classList.add('hidden');
+        }
+      }
+
+      const instEl = document.getElementById('v3-rcg-info-instructions');
+      if (instEl) instEl.textContent = cfg.recharge_instructions || '';
+
+      const fxInfo = document.getElementById('v3-recharge-fx-info');
+      if (fxInfo && fx && Number(fx.rate_ars_per_usdt) > 0) {
+        fxInfo.textContent = `Tasa actual: 1 USDT = $${Number(fx.rate_ars_per_usdt).toLocaleString('es-AR')} ARS (${fx.is_manual ? 'Manual' : (fx.source || 'FX')})`;
+      } else if (fxInfo) {
+        fxInfo.textContent = 'Cotización lista para congelar por 30 minutos.';
+      }
+    } catch {
+      const fxInfo = document.getElementById('v3-recharge-fx-info');
+      if (fxInfo) fxInfo.textContent = 'No se pudieron cargar los datos de recarga.';
+    }
+  }
+
   const TIER_ORDER = ['BASE', 'TYRO', 'CUSTOS', 'QUAESITOR', 'PRAETOR'];
 
   function readCurrentTiersForPromo() {
@@ -885,6 +987,7 @@
         loadAdminTiers();
         loadAdminCoupons();
         loadAdminRechargeConfig();
+        loadAdminEmergencyNotice();
       });
     }
 
@@ -996,11 +1099,48 @@
       });
     }
 
+    const emgForm = document.getElementById('v3-emergency-notice-form');
+    if (emgForm && !emgForm.dataset.v3Bound) {
+      emgForm.dataset.v3Bound = '1';
+      emgForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        if (state.readOnlyImpersonation) {
+          showToast(global.JoifI18n ? global.JoifI18n.t('read_only_blocked') : 'Solo lectura', 'warning');
+          return;
+        }
+        const enabled = Boolean(document.getElementById('v3-emg-enabled')?.checked);
+        const scope = document.getElementById('v3-emg-scope')?.value === 'JOIF_ONLY' ? 'JOIF_ONLY' : 'ALL_APKS';
+        const title = document.getElementById('v3-emg-title')?.value.trim() || '';
+        const body = document.getElementById('v3-emg-body')?.value.trim() || '';
+        const ctaLabel = document.getElementById('v3-emg-cta-label')?.value.trim() || '';
+        const ctaUrl = document.getElementById('v3-emg-cta-url')?.value.trim() || '';
+        try {
+          const res = await fetchJson('/api/admin/v3/emergency-notice', {
+            method: 'PUT',
+            body: JSON.stringify({
+              enabled,
+              scope,
+              title,
+              body,
+              message: body,
+              cta_label: ctaLabel,
+              cta_url: ctaUrl
+            })
+          });
+          updateEmergencyBadge(Boolean(res.notice ? res.notice.enabled : enabled));
+          showToast('Aviso global de emergencia guardado.', 'success');
+        } catch (err) {
+          showToast(err.message || 'Error al guardar aviso de emergencia.', 'error');
+        }
+      });
+    }
+
     const panel = document.getElementById('v3-admin-panel');
     if (panel) {
       loadAdminTiers();
       loadAdminCoupons();
       loadAdminRechargeConfig();
+      loadAdminEmergencyNotice();
     }
   }
 
@@ -1232,8 +1372,122 @@
       });
     }
 
+    const quoteForm = document.getElementById('v3-topup-quote-form');
+    if (quoteForm && !quoteForm.dataset.v3Bound) {
+      quoteForm.dataset.v3Bound = '1';
+      quoteForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        if (state.readOnlyImpersonation) {
+          showToast(global.JoifI18n ? global.JoifI18n.t('read_only_blocked') : 'Solo lectura', 'warning');
+          return;
+        }
+        const currency = document.getElementById('v3-quote-currency')?.value || 'ARS';
+        const amount = Number(document.getElementById('v3-quote-amount')?.value || 0);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          showToast('Ingresa un monto válido mayor a 0.', 'warning');
+          return;
+        }
+        const btn = document.getElementById('v3-quote-submit-btn');
+        if (btn) btn.disabled = true;
+        try {
+          const data = await fetchJson('/api/reseller/v3/topups/quote', {
+            method: 'POST',
+            body: JSON.stringify({ currency, amount })
+          });
+          state.activeQuote = data;
+          const rateEl = document.getElementById('v3-quote-rate');
+          const jcrEl = document.getElementById('v3-quote-jcr');
+          const expEl = document.getElementById('v3-quote-expires');
+          const resultEl = document.getElementById('v3-quote-result');
+          if (rateEl) rateEl.textContent = `1 USDT = $${Number(data.rate_ars_per_usdt || 0).toLocaleString('es-AR')} ARS`;
+          if (jcrEl) jcrEl.textContent = `${Number(data.amount_jcr || 0).toFixed(4)} JCr`;
+          if (expEl) expEl.textContent = formatArgentinaDateTime(data.rate_locked_until_ms);
+          if (resultEl) resultEl.classList.remove('hidden');
+          showToast('Cotización congelada por 30 minutos.', 'success');
+        } catch (err) {
+          showToast(err.message || 'No se pudo cotizar la recarga.', 'error');
+        } finally {
+          if (btn) btn.disabled = state.readOnlyImpersonation;
+        }
+      });
+    }
+
+    const confirmForm = document.getElementById('v3-topup-confirm-form');
+    if (confirmForm && !confirmForm.dataset.v3Bound) {
+      confirmForm.dataset.v3Bound = '1';
+      confirmForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        if (state.readOnlyImpersonation) {
+          showToast(global.JoifI18n ? global.JoifI18n.t('read_only_blocked') : 'Solo lectura', 'warning');
+          return;
+        }
+        const quote = state.activeQuote;
+        if (!quote || !quote.request_id) {
+          showToast('Primero cotizá el monto para bloquear la tasa.', 'warning');
+          return;
+        }
+        const receiptRef = document.getElementById('v3-confirm-receipt-ref')?.value.trim() || '';
+        if (!receiptRef) {
+          showToast('Ingresa el número de comprobante o referencia.', 'warning');
+          return;
+        }
+        const btn = document.getElementById('v3-confirm-submit-btn');
+        if (btn) btn.disabled = true;
+        try {
+          const data = await fetchJson('/api/reseller/v3/topups/confirm', {
+            method: 'POST',
+            body: JSON.stringify({
+              request_id: quote.request_id,
+              external_receipt_ref: receiptRef
+            })
+          });
+          state.activeQuote = null;
+          confirmForm.reset();
+          document.getElementById('v3-quote-result')?.classList.add('hidden');
+          const msg = data.recalculated
+            ? `Solicitud ${data.request_id} enviada (tasa recalculada por vencimiento de cotización).`
+            : `Solicitud ${data.request_id} confirmada en revisión.`;
+          showToast(msg, 'success');
+        } catch (err) {
+          showToast(err.message || 'No se pudo confirmar la solicitud.', 'error');
+        } finally {
+          if (btn) btn.disabled = state.readOnlyImpersonation;
+        }
+      });
+    }
+
+    const extractBtn = document.getElementById('v3-download-extract-btn');
+    if (extractBtn && !extractBtn.dataset.v3Bound) {
+      extractBtn.dataset.v3Bound = '1';
+      extractBtn.addEventListener('click', async () => {
+        extractBtn.disabled = true;
+        try {
+          const res = await fetch('/api/reseller/v3/extract.csv', { credentials: 'same-origin' });
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData.error || `Error HTTP ${res.status}`);
+          }
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'extracto-joif.csv';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          showToast('Extracto CSV descargado.', 'success');
+        } catch (err) {
+          showToast(err.message || 'No se pudo descargar el extracto CSV.', 'error');
+        } finally {
+          extractBtn.disabled = false;
+        }
+      });
+    }
+
     renderThemeStudioPreview();
     loadResellerBrand();
+    loadResellerRechargeInfo();
   }
 
   function onTabActivated(tab) {
@@ -1241,9 +1495,11 @@
       loadAdminTiers();
       loadAdminCoupons();
       loadAdminRechargeConfig();
+      loadAdminEmergencyNotice();
       renderFxBar();
     } else if (tab === 'resellerPortal') {
       loadResellerBrand();
+      loadResellerRechargeInfo();
       renderFxBar();
     }
   }
@@ -1257,8 +1513,10 @@
       loadAdminTiers();
       loadAdminCoupons();
       loadAdminRechargeConfig();
+      loadAdminEmergencyNotice();
     } else {
       loadResellerBrand();
+      loadResellerRechargeInfo();
     }
   }
 
@@ -1292,7 +1550,9 @@
     loadAdminTiers,
     loadAdminCoupons,
     loadAdminRechargeConfig,
+    loadAdminEmergencyNotice,
     loadResellerBrand,
+    loadResellerRechargeInfo,
     onTabActivated,
     refreshAll
   };
