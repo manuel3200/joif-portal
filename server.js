@@ -5747,6 +5747,7 @@ function createApp(options = {}) {
     db: database,
     fxService,
     auspexClient,
+    catalogClient,
     githubDispatch: options.githubDispatch || null,
     requireAdmin,
     requireSession,

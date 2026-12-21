@@ -856,4 +856,184 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
       try { fs.rmSync(tmp4, { recursive: true, force: true }); } catch {}
     }
   });
+
+  it('10. GET /api/reseller/v3/catalog-options: campos seguros, aislamiento vip_only y soporte servers/methods', async () => {
+    const tmp5 = fs.mkdtempSync(path.join(os.tmpdir(), 'joif-v3-catopt-'));
+    const mockCatalogState = {
+      ok: true,
+      status: 200,
+      data: {
+        published: {
+          node_regions: [
+            {
+              id: 'latam',
+              name: 'Latinoamérica',
+              servers: [
+                {
+                  id: 'srv-vip-ar',
+                  name: 'Argentina VIP 1',
+                  country_code: 'AR',
+                  flag: '🇦🇷',
+                  access_tier: 'VIP',
+                  enabled: true,
+                  host: '1.2.3.4',
+                  direct_host: 'ar1.secret.example',
+                  ssh_pass: 'super-secret-pass',
+                  bug_host: 'bug.example.com'
+                },
+                {
+                  id: 'srv-free-br',
+                  name: 'Brasil Gratis',
+                  country_code: 'BR',
+                  flag: '🇧🇷',
+                  access_tier: 'FREE',
+                  enabled: true,
+                  host: '5.6.7.8'
+                },
+                {
+                  id: 'srv-all-us',
+                  name: 'USA Todos',
+                  country_code: 'US',
+                  flag: '🇺🇸',
+                  tier: 'ALL',
+                  enabled: true,
+                  host: '9.10.11.12'
+                },
+                {
+                  id: 'srv-vip-disabled',
+                  name: 'VIP Apagado',
+                  country_code: 'CL',
+                  access_tier: 'VIP',
+                  enabled: false
+                }
+              ]
+            }
+          ],
+          method_regions: [
+            {
+              id: 'ar-methods',
+              name: 'Argentina',
+              servers: [
+                {
+                  id: 'm-ar-ws',
+                  name: 'AR WS SSL',
+                  protocol: 'ssh-ws',
+                  requires_route: 'cloudflare',
+                  enabled: true,
+                  payload: 'GET / HTTP/1.1[crlf]Host: secret[crlf][crlf]',
+                  bug_host: 'secret.bug.host',
+                  sni: 'sni.secret.host',
+                  proxy_host: 'proxy.secret',
+                  cloudflare_host: 'cf.secret',
+                  cloudfront_host: 'cfr.secret',
+                  ws_path: '/secret-ws'
+                },
+                {
+                  id: 'm-ar-off',
+                  name: 'AR Apagado',
+                  protocol: 'ssh-ws',
+                  enabled: false
+                }
+              ]
+            },
+            {
+              id: 'br-methods',
+              name: 'Brasil',
+              methods: [
+                {
+                  id: 'm-br-vless',
+                  name: 'BR VLESS TLS',
+                  type: 'vless',
+                  enabled: true,
+                  payload: 'SECRET_PAYLOAD',
+                  sni: 'secret.sni'
+                }
+              ]
+            }
+          ]
+        }
+      }
+    };
+
+    const bundle5 = createApp({
+      dbPath: path.join(tmp5, 'portal.sqlite'),
+      adminPassword: 'AdminStrongPassword123!',
+      disableFxScheduler: true,
+      auspexClient: { request: async () => ({ ok: true, status: 200 }) },
+      catalogClient: {
+        isConfigured: () => true,
+        getState: async () => mockCatalogState
+      }
+    });
+    await bundle5.database.ready;
+    const srv5 = bundle5.app.listen(0, '127.0.0.1');
+    await new Promise((r) => srv5.once('listening', r));
+    const url5 = `http://127.0.0.1:${srv5.address().port}`;
+    try {
+      const unauth = await requestJson(url5, 'GET', '/api/reseller/v3/catalog-options');
+      assert.equal(unauth.status, 401);
+
+      const passHash = await hashAdminPassword('ResellerPass123!');
+      await bundle5.database.query(
+        "INSERT INTO reseller_accounts (username, display_name, password_hash, role, auspex_reseller_id, created_at_ms, updated_at_ms) VALUES ('cat_res', 'Cat', ?, 'reseller', 'res_cat_1', 1, 1)",
+        [passHash]
+      );
+      const rLogin = await requestJson(url5, 'POST', '/api/auth/login', {
+        username: 'cat_res',
+        password: 'ResellerPass123!'
+      });
+      assert.equal(rLogin.status, 200);
+      const rc = (rLogin.headers['set-cookie'] || []).map((c) => c.split(';')[0]).join('; ');
+      const rh = { Cookie: rc };
+
+      const catRes = await requestJson(url5, 'GET', '/api/reseller/v3/catalog-options', undefined, rh);
+      assert.equal(catRes.status, 200);
+      assert.equal(catRes.body.ok, true);
+      assert.equal(catRes.body.mode, 'vip_only');
+
+      // Aislamiento vip_only: solo srv-vip-ar (excluye FREE, ALL y disabled)
+      assert.deepEqual(catRes.body.servers, [
+        {
+          id: 'srv-vip-ar',
+          name: 'Argentina VIP 1',
+          region: 'Latinoamérica',
+          country_code: 'AR',
+          flag: '🇦🇷',
+          tier: 'VIP'
+        }
+      ]);
+
+      // Soporta method_regions[].servers y method_regions[].methods
+      assert.deepEqual(catRes.body.methods, [
+        {
+          id: 'm-ar-ws',
+          name: 'AR WS SSL',
+          region: 'Argentina',
+          protocol: 'ssh-ws',
+          requires_route: 'cloudflare'
+        },
+        {
+          id: 'm-br-vless',
+          name: 'BR VLESS TLS',
+          region: 'Brasil',
+          protocol: 'vless',
+          requires_route: 'any'
+        }
+      ]);
+
+      // Ningún campo sensible filtrado
+      const rawJson = JSON.stringify(catRes.body);
+      for (const forbidden of [
+        'payload', 'host', 'bug_host', 'direct_host', 'ssh_pass',
+        'sni', 'proxy_host', 'cloudflare_host', 'cloudfront_host', 'ws_path',
+        'super-secret-pass', 'SECRET_PAYLOAD', 'ar1.secret.example'
+      ]) {
+        assert.ok(!rawJson.includes(forbidden), `Se filtró dato sensible: ${forbidden}`);
+      }
+    } finally {
+      bundle5.closeResources();
+      await new Promise((r) => srv5.close(r));
+      try { fs.rmSync(tmp5, { recursive: true, force: true }); } catch {}
+    }
+  });
 });

@@ -342,6 +342,7 @@ function mountV3Routes({
   db,
   fxService,
   auspexClient = null,
+  catalogClient = null,
   githubDispatch = null,
   requireAdmin,
   requireSession,
@@ -1038,6 +1039,139 @@ function mountV3Routes({
       });
     } catch {
       res.status(500).json({ error: 'Error al cargar marca blanca.', code: 'ERR-BRD-01' });
+    }
+  });
+
+  app.get('/api/reseller/v3/catalog-options', requireSession(['reseller', 'master']), async (req, res) => {
+    try {
+      const resellerId = req.auth && req.auth.auspex_reseller_id;
+      const brandRes = await db.query(
+        'SELECT service_mode FROM reseller_brand_configs WHERE auspex_reseller_id = ?',
+        [resellerId]
+      );
+      const mode = normalizeServiceModeForWorker(brandRes.rows[0]?.service_mode);
+
+      let state = null;
+      const canUseCatalogClient = Boolean(
+        catalogClient &&
+        typeof catalogClient.getState === 'function' &&
+        (typeof catalogClient.isConfigured !== 'function' || catalogClient.isConfigured())
+      );
+
+      if (canUseCatalogClient) {
+        let stateResult;
+        try {
+          stateResult = await catalogClient.getState();
+        } catch (err) {
+          console.error('[V3_CATALOG_OPTIONS] Error al consultar catalogClient.getState():', err && err.message ? err.message : err);
+          return res.status(502).json({
+            error: 'No se pudo obtener el catálogo desde el servidor de configuración.',
+            code: 'CATALOG_UPSTREAM_ERROR'
+          });
+        }
+        if (stateResult && typeof stateResult === 'object' && ('ok' in stateResult || 'status' in stateResult) && 'data' in stateResult) {
+          if (stateResult.ok === false) {
+            console.error('[V3_CATALOG_OPTIONS] catalogClient.getState() devolvió ok=false:', stateResult.status);
+            return res.status(502).json({
+              error: 'El servidor de configuración rechazó la consulta del catálogo.',
+              code: 'CATALOG_UPSTREAM_REJECTED'
+            });
+          }
+          state = stateResult.data;
+        } else {
+          state = stateResult;
+        }
+      } else {
+        const baseUrlWorker = String(process.env.CLOUDFLARE_WORKER_URL || process.env.CATALOG_API_URL || '').trim().replace(/\/+$/, '');
+        const workerToken = String(process.env.CLOUDFLARE_WORKER_ADMIN_TOKEN || '').trim();
+        if (!baseUrlWorker || !workerToken) {
+          console.error('[V3_CATALOG_OPTIONS] Worker de catálogo no configurado (faltan URL o token).');
+          return res.status(503).json({
+            error: 'El catálogo de servidores no está configurado.',
+            code: 'CATALOG_NOT_CONFIGURED'
+          });
+        }
+        let wRes;
+        try {
+          wRes = await fetch(`${baseUrlWorker}/api/v1/admin/state`, {
+            headers: { Authorization: `Bearer ${workerToken}` },
+            signal: AbortSignal.timeout(6000)
+          });
+        } catch (err) {
+          console.error('[V3_CATALOG_OPTIONS] Error de red al consultar Worker:', err && err.message ? err.message : err);
+          return res.status(502).json({
+            error: 'No se pudo conectar con el servidor de configuración.',
+            code: 'CATALOG_UPSTREAM_UNREACHABLE'
+          });
+        }
+        if (!wRes.ok) {
+          console.error(`[V3_CATALOG_OPTIONS] Worker devolvió HTTP ${wRes.status}`);
+          return res.status(502).json({
+            error: 'El servidor de configuración respondió con un error.',
+            code: 'CATALOG_UPSTREAM_ERROR'
+          });
+        }
+        try {
+          state = await wRes.json();
+        } catch (err) {
+          console.error('[V3_CATALOG_OPTIONS] Respuesta JSON inválida del Worker:', err && err.message ? err.message : err);
+          return res.status(502).json({
+            error: 'Respuesta inválida del servidor de configuración.',
+            code: 'CATALOG_INVALID_RESPONSE'
+          });
+        }
+      }
+
+      const published = state?.published || state?.data?.published || state?.catalog || null;
+
+      const servers = [];
+      const nodeRegions = Array.isArray(published?.node_regions) ? published.node_regions : [];
+      for (const reg of nodeRegions) {
+        if (!reg || typeof reg !== 'object') continue;
+        const regServers = Array.isArray(reg.servers) ? reg.servers : [];
+        const regionLabel = String(reg.name || reg.id || 'General');
+        for (const srv of regServers) {
+          if (!srv || typeof srv !== 'object' || srv.enabled === false) continue;
+          const id = String(srv.id ?? '').trim();
+          if (!id) continue;
+          const tier = String(srv.access_tier || srv.tier || 'VIP').trim().toUpperCase();
+          if (mode === 'vip_only' && tier !== 'VIP') continue;
+          servers.push({
+            id,
+            name: String(srv.name || id),
+            region: regionLabel,
+            country_code: String(srv.country_code || ''),
+            flag: String(srv.flag || ''),
+            tier
+          });
+        }
+      }
+
+      const methods = [];
+      const methodRegions = Array.isArray(published?.method_regions) ? published.method_regions : [];
+      for (const reg of methodRegions) {
+        if (!reg || typeof reg !== 'object') continue;
+        const list = Array.isArray(reg.servers)
+          ? reg.servers
+          : (Array.isArray(reg.methods) ? reg.methods : []);
+        const regionLabel = String(reg.name || reg.id || 'General');
+        for (const m of list) {
+          if (!m || typeof m !== 'object' || m.enabled === false) continue;
+          const id = String(m.id ?? '').trim();
+          if (!id) continue;
+          methods.push({
+            id,
+            name: String(m.name || id),
+            region: regionLabel,
+            protocol: String(m.protocol || m.type || ''),
+            requires_route: String(m.requires_route || 'any')
+          });
+        }
+      }
+
+      return res.json({ ok: true, mode, servers, methods });
+    } catch (err) {
+      return sendV3Error(res, 500, 'Error al cargar opciones del catálogo.', err);
     }
   });
 

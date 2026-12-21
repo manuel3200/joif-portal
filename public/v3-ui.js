@@ -8,6 +8,18 @@
     impersonatedReseller: null,
     logoBase64: '',
     activeQuote: null,
+    catalog: {
+      loaded: false,
+      loading: false,
+      error: '',
+      servers: [],
+      methods: [],
+      lastMode: ''
+    },
+    dropdowns: {
+      countries: null,
+      methods: null
+    },
     previewNodes: [
       {
         id: 'default',
@@ -1156,6 +1168,543 @@
     return raw.split(',').map((s) => s.trim()).filter(Boolean);
   }
 
+  function parseJsonIdList(raw) {
+    if (Array.isArray(raw)) {
+      return raw.map((x) => String(x || '').trim()).filter(Boolean);
+    }
+    try {
+      const parsed = JSON.parse(raw || '[]');
+      return Array.isArray(parsed)
+        ? parsed.map((x) => String(x || '').trim()).filter(Boolean)
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function injectCatalogDropdownStyles() {
+    if (document.getElementById('v3-catalog-dropdown-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'v3-catalog-dropdown-styles';
+    style.textContent = [
+      '.v3-ms-wrap { position: relative; width: 100%; }',
+      '.v3-ms-trigger { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-radius: 12px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease; }',
+      '.v3-ms-trigger:hover { border-color: #475569; background: #111c33; }',
+      '.v3-ms-trigger:focus-visible { outline: none; border-color: #06b6d4; box-shadow: 0 0 0 2px rgba(6, 182, 212, 0.25); }',
+      '.v3-ms-trigger[aria-expanded="true"] { border-color: #06b6d4; background: #0b1426; }',
+      '.v3-ms-trigger-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+      '.v3-ms-trigger-text.is-empty { color: #94a3b8; font-weight: 500; }',
+      '.v3-ms-caret { flex-shrink: 0; font-size: 11px; color: #94a3b8; transition: transform 150ms ease; }',
+      '.v3-ms-trigger[aria-expanded="true"] .v3-ms-caret { transform: rotate(180deg); color: #22d3ee; }',
+      '.v3-ms-panel { position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 60; border-radius: 12px; border: 1px solid #334155; background: #0b1220; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55); padding: 8px; display: none; }',
+      '.v3-ms-panel.is-open { display: block; }',
+      '.v3-ms-search { width: 100%; padding: 7px 10px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 12px; margin-bottom: 6px; outline: none; }',
+      '.v3-ms-search::placeholder { color: #64748b; }',
+      '.v3-ms-search:focus { border-color: #06b6d4; box-shadow: 0 0 0 2px rgba(6, 182, 212, 0.2); }',
+      '.v3-ms-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 2px 6px; margin-bottom: 4px; border-bottom: 1px solid #1e293b; }',
+      '.v3-ms-count-hint { font-size: 10px; color: #64748b; }',
+      '.v3-ms-btn-group { display: flex; align-items: center; gap: 4px; }',
+      '.v3-ms-quick-btn { padding: 3px 8px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; font-size: 10px; font-weight: 700; cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease; }',
+      '.v3-ms-quick-btn:hover { background: #334155; border-color: #475569; }',
+      '.v3-ms-list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-right: 2px; }',
+      '.v3-ms-list::-webkit-scrollbar { width: 6px; }',
+      '.v3-ms-list::-webkit-scrollbar-track { background: #0f172a; border-radius: 999px; }',
+      '.v3-ms-list::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }',
+      '.v3-ms-list::-webkit-scrollbar-thumb:hover { background: #475569; }',
+      '.v3-ms-group-title { font-size: 10px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; color: #38bdf8; padding: 6px 6px 2px; }',
+      '.v3-ms-option { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer; transition: background-color 120ms ease; user-select: none; }',
+      '.v3-ms-option:hover { background: #1e293b; }',
+      '.v3-ms-option input[type="checkbox"] { margin-top: 2px; width: 14px; height: 14px; accent-color: #06b6d4; flex-shrink: 0; cursor: pointer; }',
+      '.v3-ms-opt-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }',
+      '.v3-ms-opt-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }',
+      '.v3-ms-opt-name { font-size: 12px; font-weight: 600; color: #f1f5f9; word-break: break-word; }',
+      '.v3-ms-badges { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }',
+      '.v3-ms-badge { display: inline-flex; align-items: center; padding: 1px 5px; border-radius: 999px; font-size: 9px; font-weight: 800; letter-spacing: 0.03em; border: 1px solid transparent; }',
+      '.v3-ms-badge-vip { background: rgba(245, 158, 11, 0.14); color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); }',
+      '.v3-ms-badge-free { background: rgba(16, 185, 129, 0.14); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); }',
+      '.v3-ms-badge-proto { background: rgba(56, 189, 248, 0.12); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.3); }',
+      '.v3-ms-badge-route { background: rgba(148, 163, 184, 0.12); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.25); }',
+      '.v3-ms-opt-id { font-size: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; color: #64748b; }',
+      '.v3-ms-empty { padding: 14px 8px; text-align: center; font-size: 11px; color: #94a3b8; }',
+      '.v3-ms-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }',
+      '.v3-ms-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 7px; border-radius: 999px; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; font-size: 10px; font-weight: 600; }',
+      '.v3-ms-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }',
+      '.v3-ms-chip-rm { background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 12px; line-height: 1; padding: 0 1px; }',
+      '.v3-ms-chip-rm:hover { color: #fda4af; }',
+      '.v3-ms-chip-more { background: rgba(6, 182, 212, 0.12); border-color: rgba(6, 182, 212, 0.35); color: #67e8f9; }',
+      '.v3-ms-fallback { margin-top: 6px; padding: 8px 10px; border-radius: 10px; border: 1px solid rgba(245, 158, 11, 0.35); background: rgba(120, 53, 15, 0.25); }',
+      '.v3-ms-fallback-msg { font-size: 10px; font-weight: 600; color: #fde68a; margin-bottom: 6px; }'
+    ].join('\n');
+    document.head.appendChild(style);
+  }
+
+  function normalizeCatalogServer(item) {
+    if (!item || typeof item !== 'object') return null;
+    const id = String(item.id || item.server_id || item.code || item.slug || '').trim();
+    const name = String(item.name || item.label || item.display_name || id).trim();
+    if (!id) return null;
+    const region = String(item.region || item.country || item.group || 'General').trim() || 'General';
+    const rawTier = String(item.tier || item.access || item.plan || item.type || '').trim().toUpperCase();
+    const isFree = item.is_free === true || item.isFree === true || item.is_vip === false || rawTier === 'FREE';
+    return {
+      id,
+      name,
+      region,
+      tier: isFree ? 'FREE' : 'VIP',
+      isFree
+    };
+  }
+
+  function normalizeCatalogMethod(item) {
+    if (!item || typeof item !== 'object') return null;
+    const id = String(item.id || item.method_id || item.code || item.slug || '').trim();
+    const name = String(item.name || item.label || item.display_name || id).trim();
+    if (!id) return null;
+    const region = String(item.region || item.country || item.carrier || item.group || 'General').trim() || 'General';
+    const protocol = String(item.protocol || item.transport || '').trim();
+    const requiresRoute = String(item.requires_route || item.route || '').trim();
+    return {
+      id,
+      name,
+      region,
+      protocol,
+      requiresRoute
+    };
+  }
+
+  function createCatalogDropdown(config) {
+    const hiddenInput = document.getElementById(config.inputId);
+    if (!hiddenInput) return null;
+    const container = hiddenInput.parentElement;
+    if (!container) return null;
+
+    if (state.dropdowns[config.key]) return state.dropdowns[config.key];
+
+    injectCatalogDropdownStyles();
+
+    // Preservar compatibilidad 100% con parseCsvList(config.inputId)
+    hiddenInput.type = 'hidden';
+
+    const labelEl = container.querySelector('label');
+    if (labelEl && config.labelText) {
+      labelEl.textContent = config.labelText;
+    }
+
+    let items = [];
+    let selected = new Set(parseCsvList(config.inputId));
+    let searchQuery = '';
+    let isOpen = false;
+    let isLoading = false;
+    let isFallback = false;
+    let fallbackMessage = '';
+
+    const wrap = createEl('div', { className: 'v3-ms-wrap', 'data-v3-ms': config.key });
+
+    const trigger = createEl('button', {
+      type: 'button',
+      className: 'v3-ms-trigger',
+      'aria-expanded': 'false',
+      'aria-haspopup': 'listbox'
+    });
+    const triggerText = createEl('span', { className: 'v3-ms-trigger-text is-empty' }, config.placeholder);
+    const caret = createEl('span', { className: 'v3-ms-caret', 'aria-hidden': 'true' }, '▾');
+    trigger.appendChild(triggerText);
+    trigger.appendChild(caret);
+
+    const panel = createEl('div', { className: 'v3-ms-panel', role: 'dialog', 'aria-label': config.labelText });
+    const searchInput = createEl('input', {
+      type: 'text',
+      className: 'v3-ms-search',
+      placeholder: config.searchPlaceholder || 'Buscar por nombre, región o ID...',
+      autocomplete: 'off'
+    });
+
+    const actions = createEl('div', { className: 'v3-ms-actions' });
+    const countHint = createEl('span', { className: 'v3-ms-count-hint' }, '0 visibles');
+    const btnGroup = createEl('div', { className: 'v3-ms-btn-group' });
+    const btnAll = createEl('button', { type: 'button', className: 'v3-ms-quick-btn' }, 'Todos');
+    const btnNone = createEl('button', { type: 'button', className: 'v3-ms-quick-btn' }, 'Ninguno');
+    btnGroup.appendChild(btnAll);
+    btnGroup.appendChild(btnNone);
+    actions.appendChild(countHint);
+    actions.appendChild(btnGroup);
+
+    const listEl = createEl('div', { className: 'v3-ms-list', role: 'group' });
+
+    panel.appendChild(searchInput);
+    panel.appendChild(actions);
+    panel.appendChild(listEl);
+
+    const chipsEl = createEl('div', { className: 'v3-ms-chips' });
+
+    const fallbackBox = createEl('div', { className: 'v3-ms-fallback hidden' });
+    const fallbackMsgEl = createEl(
+      'div',
+      { className: 'v3-ms-fallback-msg' },
+      'No se pudieron cargar las opciones desde el Worker — modo manual disponible'
+    );
+    const manualInput = createEl('input', {
+      type: 'text',
+      className: 'w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-xs',
+      placeholder: config.manualPlaceholder || 'id1, id2',
+      value: Array.from(selected).join(', ')
+    });
+    fallbackBox.appendChild(fallbackMsgEl);
+    fallbackBox.appendChild(manualInput);
+
+    wrap.appendChild(trigger);
+    wrap.appendChild(panel);
+    wrap.appendChild(chipsEl);
+    wrap.appendChild(fallbackBox);
+    container.appendChild(wrap);
+
+    function syncHiddenAndManual(skipManual) {
+      const csv = Array.from(selected).join(', ');
+      hiddenInput.value = csv;
+      if (!skipManual && manualInput.value !== csv) {
+        manualInput.value = csv;
+      }
+    }
+
+    function getFilteredItems() {
+      const q = searchQuery.trim().toLowerCase();
+      if (!q) return items;
+      return items.filter((it) => (
+        it.name.toLowerCase().includes(q)
+        || it.region.toLowerCase().includes(q)
+        || it.id.toLowerCase().includes(q)
+      ));
+    }
+
+    function getLabelForId(id) {
+      const found = items.find((it) => it.id === id);
+      return found ? found.name : id;
+    }
+
+    function renderTrigger() {
+      const count = selected.size;
+      if (isLoading && !items.length) {
+        triggerText.textContent = 'Cargando opciones...';
+        triggerText.classList.add('is-empty');
+        return;
+      }
+      if (count > 0) {
+        triggerText.textContent = `${config.selectedLabelPrefix} (${count})`;
+        triggerText.classList.remove('is-empty');
+      } else {
+        triggerText.textContent = config.placeholder;
+        triggerText.classList.add('is-empty');
+      }
+    }
+
+    function renderChips() {
+      chipsEl.textContent = '';
+      const ids = Array.from(selected);
+      if (!ids.length) return;
+      const maxVisible = 6;
+      ids.slice(0, maxVisible).forEach((id) => {
+        const chip = createEl('span', { className: 'v3-ms-chip', title: `${getLabelForId(id)} (${id})` });
+        chip.appendChild(createEl('span', { className: 'v3-ms-chip-label' }, getLabelForId(id)));
+        const rmBtn = createEl('button', {
+          type: 'button',
+          className: 'v3-ms-chip-rm',
+          'aria-label': `Quitar ${id}`
+        }, '×');
+        rmBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          selected.delete(id);
+          syncHiddenAndManual(false);
+          renderTrigger();
+          renderChips();
+          renderList();
+        });
+        chip.appendChild(rmBtn);
+        chipsEl.appendChild(chip);
+      });
+      if (ids.length > maxVisible) {
+        chipsEl.appendChild(
+          createEl('span', { className: 'v3-ms-chip v3-ms-chip-more' }, `+${ids.length - maxVisible} más`)
+        );
+      }
+    }
+
+    function renderList() {
+      listEl.textContent = '';
+      if (isLoading) {
+        countHint.textContent = 'Cargando...';
+        listEl.appendChild(createEl('div', { className: 'v3-ms-empty' }, 'Cargando catálogo...'));
+        return;
+      }
+      const filtered = getFilteredItems();
+      countHint.textContent = `${filtered.length} ${filtered.length === 1 ? 'opción' : 'opciones'}`;
+
+      if (!items.length) {
+        listEl.appendChild(
+          createEl('div', { className: 'v3-ms-empty' }, fallbackMessage || 'No hay opciones disponibles. Usa el modo manual abajo.')
+        );
+        return;
+      }
+      if (!filtered.length) {
+        listEl.appendChild(createEl('div', { className: 'v3-ms-empty' }, 'Sin resultados para tu búsqueda.'));
+        return;
+      }
+
+      const groups = new Map();
+      filtered.forEach((it) => {
+        const g = it.region || 'General';
+        if (!groups.has(g)) groups.set(g, []);
+        groups.get(g).push(it);
+      });
+
+      groups.forEach((groupItems, regionName) => {
+        listEl.appendChild(createEl('div', { className: 'v3-ms-group-title' }, regionName));
+        groupItems.forEach((it) => {
+          const lbl = createEl('label', { className: 'v3-ms-option' });
+          const cb = createEl('input', { type: 'checkbox', 'data-id': it.id });
+          cb.checked = selected.has(it.id);
+          cb.addEventListener('change', () => {
+            if (cb.checked) selected.add(it.id);
+            else selected.delete(it.id);
+            syncHiddenAndManual(false);
+            renderTrigger();
+            renderChips();
+          });
+
+          const body = createEl('div', { className: 'v3-ms-opt-body' });
+          const top = createEl('div', { className: 'v3-ms-opt-top' });
+          top.appendChild(createEl('span', { className: 'v3-ms-opt-name' }, it.name));
+
+          const badges = createEl('span', { className: 'v3-ms-badges' });
+          if (config.kind === 'server') {
+            badges.appendChild(
+              createEl(
+                'span',
+                { className: `v3-ms-badge ${it.isFree ? 'v3-ms-badge-free' : 'v3-ms-badge-vip'}` },
+                it.tier || (it.isFree ? 'FREE' : 'VIP')
+              )
+            );
+          } else {
+            if (it.protocol) {
+              badges.appendChild(createEl('span', { className: 'v3-ms-badge v3-ms-badge-proto' }, it.protocol));
+            }
+            if (it.requiresRoute) {
+              badges.appendChild(createEl('span', { className: 'v3-ms-badge v3-ms-badge-route' }, it.requiresRoute));
+            }
+          }
+          if (badges.childNodes.length) top.appendChild(badges);
+
+          body.appendChild(top);
+          body.appendChild(createEl('span', { className: 'v3-ms-opt-id' }, it.id));
+
+          lbl.appendChild(cb);
+          lbl.appendChild(body);
+          listEl.appendChild(lbl);
+        });
+      });
+    }
+
+    function open() {
+      Object.values(state.dropdowns).forEach((ctrl) => {
+        if (ctrl && ctrl !== api) ctrl.close();
+      });
+      isOpen = true;
+      panel.classList.add('is-open');
+      trigger.setAttribute('aria-expanded', 'true');
+      renderList();
+      setTimeout(() => searchInput.focus(), 0);
+    }
+
+    function close() {
+      if (!isOpen) return;
+      isOpen = false;
+      panel.classList.remove('is-open');
+      trigger.setAttribute('aria-expanded', 'false');
+    }
+
+    trigger.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (isOpen) close();
+      else open();
+    });
+
+    panel.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+    });
+
+    searchInput.addEventListener('input', () => {
+      searchQuery = searchInput.value || '';
+      renderList();
+    });
+
+    btnAll.addEventListener('click', () => {
+      getFilteredItems().forEach((it) => selected.add(it.id));
+      syncHiddenAndManual(false);
+      renderTrigger();
+      renderChips();
+      renderList();
+    });
+
+    btnNone.addEventListener('click', () => {
+      selected.clear();
+      syncHiddenAndManual(false);
+      renderTrigger();
+      renderChips();
+      renderList();
+    });
+
+    manualInput.addEventListener('input', () => {
+      const ids = String(manualInput.value || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      selected = new Set(ids);
+      syncHiddenAndManual(true);
+      renderTrigger();
+      renderChips();
+      if (isOpen) renderList();
+    });
+
+    const api = {
+      key: config.key,
+      wrap,
+      open,
+      close,
+      isOpen: () => isOpen,
+      setSelected(ids) {
+        selected = new Set((Array.isArray(ids) ? ids : []).map((x) => String(x || '').trim()).filter(Boolean));
+        syncHiddenAndManual(false);
+        renderTrigger();
+        renderChips();
+        renderList();
+      },
+      getSelected() {
+        return Array.from(selected);
+      },
+      setLoading(loading) {
+        isLoading = Boolean(loading);
+        renderTrigger();
+        renderList();
+      },
+      setItems(nextItems, opts) {
+        items = Array.isArray(nextItems) ? nextItems : [];
+        isLoading = false;
+        isFallback = Boolean(opts && opts.fallback);
+        fallbackMessage = (opts && opts.errorMessage) || 'No se pudieron cargar las opciones desde el Worker — modo manual disponible';
+        fallbackMsgEl.textContent = fallbackMessage;
+        fallbackBox.classList.toggle('hidden', !isFallback);
+        renderTrigger();
+        renderChips();
+        renderList();
+      }
+    };
+
+    state.dropdowns[config.key] = api;
+    renderTrigger();
+    renderChips();
+    renderList();
+    return api;
+  }
+
+  function initCatalogDropdowns() {
+    createCatalogDropdown({
+      key: 'countries',
+      inputId: 'v3-brand-countries',
+      labelText: 'Servidores visibles en tu app',
+      placeholder: 'Todos / Ninguno — Seleccionar servidores...',
+      selectedLabelPrefix: 'Servidores seleccionados',
+      searchPlaceholder: 'Buscar servidor por nombre, región o ID...',
+      manualPlaceholder: 'vip-ar-01, vip-br-01',
+      kind: 'server'
+    });
+    createCatalogDropdown({
+      key: 'methods',
+      inputId: 'v3-brand-methods',
+      labelText: 'Métodos / Payloads permitidos',
+      placeholder: 'Todos / Ninguno — Seleccionar métodos...',
+      selectedLabelPrefix: 'Métodos seleccionados',
+      searchPlaceholder: 'Buscar método por nombre, región o ID...',
+      manualPlaceholder: 'mtd_personal_cf, mtd_claro_ws',
+      kind: 'method'
+    });
+
+    if (!document.body.dataset.v3CatalogGlobalBound) {
+      document.body.dataset.v3CatalogGlobalBound = '1';
+      document.addEventListener('click', (ev) => {
+        Object.values(state.dropdowns).forEach((ctrl) => {
+          if (ctrl && ctrl.isOpen() && !ctrl.wrap.contains(ev.target)) {
+            ctrl.close();
+          }
+        });
+      });
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') {
+          Object.values(state.dropdowns).forEach((ctrl) => {
+            if (ctrl && ctrl.isOpen()) ctrl.close();
+          });
+        }
+      });
+    }
+  }
+
+  async function loadResellerCatalogOptions(modeOverride) {
+    initCatalogDropdowns();
+    const countriesCtrl = state.dropdowns.countries;
+    const methodsCtrl = state.dropdowns.methods;
+    if (!countriesCtrl && !methodsCtrl) return;
+
+    const mode = String(
+      modeOverride || document.getElementById('v3-service-mode')?.value || 'vip_only'
+    ).trim().toLowerCase() === 'hybrid' ? 'hybrid' : 'vip_only';
+
+    state.catalog.loading = true;
+    state.catalog.lastMode = mode;
+    if (countriesCtrl) countriesCtrl.setLoading(true);
+    if (methodsCtrl) methodsCtrl.setLoading(true);
+
+    const fallbackMsg = 'No se pudieron cargar las opciones desde el Worker — modo manual disponible';
+    try {
+      const data = await fetchJson(`/api/reseller/v3/catalog-options?mode=${encodeURIComponent(mode)}`);
+      const payload = (data && data.data && typeof data.data === 'object') ? data.data : (data || {});
+      const rawServers = Array.isArray(payload.servers)
+        ? payload.servers
+        : (Array.isArray(payload.countries) ? payload.countries : []);
+      const rawMethods = Array.isArray(payload.methods)
+        ? payload.methods
+        : (Array.isArray(payload.payloads) ? payload.payloads : []);
+
+      let servers = rawServers.map(normalizeCatalogServer).filter(Boolean);
+      if (mode === 'vip_only') {
+        servers = servers.filter((s) => !s.isFree);
+      }
+      const methods = rawMethods.map(normalizeCatalogMethod).filter(Boolean);
+
+      state.catalog.loaded = true;
+      state.catalog.error = '';
+      state.catalog.servers = servers;
+      state.catalog.methods = methods;
+
+      if (countriesCtrl) {
+        countriesCtrl.setItems(servers, {
+          fallback: servers.length === 0,
+          errorMessage: servers.length === 0 ? fallbackMsg : ''
+        });
+      }
+      if (methodsCtrl) {
+        methodsCtrl.setItems(methods, {
+          fallback: methods.length === 0,
+          errorMessage: methods.length === 0 ? fallbackMsg : ''
+        });
+      }
+    } catch {
+      state.catalog.loaded = false;
+      state.catalog.error = fallbackMsg;
+      if (countriesCtrl) countriesCtrl.setItems([], { fallback: true, errorMessage: fallbackMsg });
+      if (methodsCtrl) methodsCtrl.setItems([], { fallback: true, errorMessage: fallbackMsg });
+    } finally {
+      state.catalog.loading = false;
+    }
+  }
+
   async function loadResellerBrand() {
     const workspace = document.getElementById('v3-reseller-workspace');
     if (!workspace) return;
@@ -1167,7 +1716,9 @@
       try { uiTheme = JSON.parse(b.ui_theme_json || '{}'); } catch { uiTheme = {}; }
 
       const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = String(v); };
-      setVal('v3-service-mode', b.service_mode === 'VIP_AND_FREE' ? 'hybrid' : 'vip_only');
+      initCatalogDropdowns();
+      const serviceMode = b.service_mode === 'VIP_AND_FREE' ? 'hybrid' : 'vip_only';
+      setVal('v3-service-mode', serviceMode);
       setVal('v3-brand-slug', b.slug || '');
       setVal('v3-theme-app-name', uiTheme.app_name || b.app_name || '');
       setVal('v3-brand-package-name', b.package_name || '');
@@ -1178,8 +1729,13 @@
       if (pkgInput) pkgInput.readOnly = locked;
       if (pkgBadge) pkgBadge.classList.toggle('hidden', !locked);
 
-      try { setVal('v3-brand-countries', JSON.parse(b.countries_json || '[]').join(', ')); } catch { setVal('v3-brand-countries', ''); }
-      try { setVal('v3-brand-methods', JSON.parse(b.methods_json || '[]').join(', ')); } catch { setVal('v3-brand-methods', ''); }
+      const savedCountries = parseJsonIdList(b.countries_json);
+      const savedMethods = parseJsonIdList(b.methods_json);
+      setVal('v3-brand-countries', savedCountries.join(', '));
+      setVal('v3-brand-methods', savedMethods.join(', '));
+      if (state.dropdowns.countries) state.dropdowns.countries.setSelected(savedCountries);
+      if (state.dropdowns.methods) state.dropdowns.methods.setSelected(savedMethods);
+      await loadResellerCatalogOptions(serviceMode);
 
       setVal('v3-theme-primary-color', uiTheme.primary_color || '#00D4FF');
       setVal('v3-theme-secondary-color', uiTheme.secondary_color || '#0A1628');
@@ -1250,6 +1806,15 @@
     if (slugInput && !slugInput.dataset.v3Bound) {
       slugInput.dataset.v3Bound = '1';
       slugInput.addEventListener('input', updateCnameGuide);
+    }
+
+    initCatalogDropdowns();
+    const serviceModeSelect = document.getElementById('v3-service-mode');
+    if (serviceModeSelect && !serviceModeSelect.dataset.v3Bound) {
+      serviceModeSelect.dataset.v3Bound = '1';
+      serviceModeSelect.addEventListener('change', () => {
+        loadResellerCatalogOptions(serviceModeSelect.value);
+      });
     }
 
     const logoInput = document.getElementById('v3-logo-file-input');
@@ -1552,6 +2117,7 @@
     loadAdminRechargeConfig,
     loadAdminEmergencyNotice,
     loadResellerBrand,
+    loadResellerCatalogOptions,
     loadResellerRechargeInfo,
     onTabActivated,
     refreshAll
