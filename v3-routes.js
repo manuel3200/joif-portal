@@ -1611,6 +1611,23 @@ function mountV3Routes({
     }
   });
 
+  app.get('/api/reseller/v3/apk/builds', requireSession(['reseller', 'master']), async (req, res) => {
+    try {
+      const resellerId = req.auth && req.auth.auspex_reseller_id;
+      const result = await db.query(
+        `SELECT job_id, status, version_name, apk_url, apk_sha256, is_extra_paid, cost_jcr, created_at_ms, updated_at_ms
+         FROM apk_build_jobs
+         WHERE auspex_reseller_id = ?
+         ORDER BY created_at_ms DESC
+         LIMIT 5`,
+        [resellerId]
+      );
+      res.json({ ok: true, builds: result.rows || [] });
+    } catch (err) {
+      return sendV3Error(res, 500, 'Error al listar compilaciones APK.', err);
+    }
+  });
+
   app.post('/api/internal/v3/apk-builds/:jobId/status', callbackLimiter, async (req, res) => {
     try {
       const expectedSecret = String(process.env.GITHUB_CALLBACK_SECRET || '').trim();

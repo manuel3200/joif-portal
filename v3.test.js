@@ -230,6 +230,8 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
     assert.equal(unauth.status, 401);
     const unauthRes = await requestJson(baseUrl, 'GET', '/api/reseller/v3/brand');
     assert.equal(unauthRes.status, 401);
+    const unauthBuilds = await requestJson(baseUrl, 'GET', '/api/reseller/v3/apk/builds');
+    assert.equal(unauthBuilds.status, 401);
   });
 
   it('6. E2E Revendedor con sesión real: Marca Blanca, APK Build, Lock 30m, Cupón y /app/:slug', async () => {
@@ -611,6 +613,13 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
       assert.equal(jobRow2.rows[0].status, 'SUCCESS');
       assert.equal(jobRow2.rows[0].apk_url, expectedFallbackUrl);
       assert.equal(jobRow2.rows[0].apk_sha256, sha2);
+
+      const buildsListRes = await requestJson(url2, 'GET', '/api/reseller/v3/apk/builds', undefined, rh);
+      assert.equal(buildsListRes.status, 200);
+      assert.equal(buildsListRes.body.ok, true);
+      assert.ok(Array.isArray(buildsListRes.body.builds));
+      assert.ok(buildsListRes.body.builds.length >= 1 && buildsListRes.body.builds.length <= 5);
+      assert.ok(buildsListRes.body.builds.some((b) => b.job_id === buildRes2.body.job_id));
 
       const brandAfterFallback = await bundle2.database.query('SELECT latest_apk_url, latest_apk_version, latest_apk_sha256 FROM reseller_brand_configs WHERE auspex_reseller_id = ?', ['res_ctr_1']);
       assert.equal(brandAfterFallback.rows[0].latest_apk_url, expectedFallbackUrl);

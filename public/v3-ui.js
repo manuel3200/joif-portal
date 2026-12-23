@@ -1705,6 +1705,200 @@
     }
   }
 
+  let apkBuildsPollTimer = null;
+
+  function ensureApkBuildWidgets() {
+    const compileBtn = document.getElementById('v3-compile-apk-btn');
+    if (!compileBtn || !compileBtn.parentNode) return null;
+
+    let versionInput = document.getElementById('v3-apk-version-name');
+    if (!versionInput) {
+      const wrap = document.createElement('div');
+      wrap.className = 'mb-2 flex items-center gap-2';
+
+      const label = document.createElement('label');
+      label.htmlFor = 'v3-apk-version-name';
+      label.textContent = 'Versión APK:';
+      label.style.fontSize = '12px';
+      label.style.color = '#94a3b8';
+
+      versionInput = document.createElement('input');
+      versionInput.id = 'v3-apk-version-name';
+      versionInput.type = 'text';
+      versionInput.value = '1.0.0';
+      versionInput.maxLength = 20;
+      versionInput.placeholder = 'ej. 1.0.1';
+      versionInput.style.width = '110px';
+      versionInput.style.padding = '4px 8px';
+      versionInput.style.fontSize = '12px';
+      versionInput.style.borderRadius = '6px';
+      versionInput.style.border = '1px solid rgba(148,163,184,0.35)';
+      versionInput.style.background = 'rgba(15,23,42,0.65)';
+      versionInput.style.color = '#f8fafc';
+
+      wrap.appendChild(label);
+      wrap.appendChild(versionInput);
+      compileBtn.parentNode.insertBefore(wrap, compileBtn);
+    }
+
+    let statusContainer = document.getElementById('v3-apk-builds-status');
+    if (!statusContainer) {
+      statusContainer = document.createElement('div');
+      statusContainer.id = 'v3-apk-builds-status';
+      statusContainer.style.marginTop = '10px';
+      statusContainer.style.display = 'flex';
+      statusContainer.style.flexDirection = 'column';
+      statusContainer.style.gap = '6px';
+      compileBtn.parentNode.insertBefore(statusContainer, compileBtn.nextSibling);
+    }
+
+    return { versionInput, statusContainer };
+  }
+
+  function clearApkBuildsPoll() {
+    if (apkBuildsPollTimer) {
+      clearTimeout(apkBuildsPollTimer);
+      apkBuildsPollTimer = null;
+    }
+  }
+
+  function getBuildBadgeStyle(status) {
+    const s = String(status || '').toUpperCase();
+    if (s === 'SUCCESS') {
+      return { bg: 'rgba(16,185,129,0.18)', border: 'rgba(16,185,129,0.5)', color: '#6ee7b7' };
+    }
+    if (s === 'FAILED') {
+      return { bg: 'rgba(239,68,68,0.18)', border: 'rgba(239,68,68,0.5)', color: '#fca5a5' };
+    }
+    return { bg: 'rgba(245,158,11,0.18)', border: 'rgba(245,158,11,0.5)', color: '#fcd34d' };
+  }
+
+  function renderApkBuildsStatus(builds) {
+    const widgets = ensureApkBuildWidgets();
+    if (!widgets || !widgets.statusContainer) return;
+    const container = widgets.statusContainer;
+    container.textContent = '';
+
+    const list = Array.isArray(builds) ? builds.slice(0, 3) : [];
+    if (!list.length) return;
+
+    const title = document.createElement('div');
+    title.textContent = 'Últimas compilaciones:';
+    title.style.fontSize = '11px';
+    title.style.color = '#94a3b8';
+    title.style.fontWeight = '600';
+    container.appendChild(title);
+
+    const slugVal = (document.getElementById('v3-brand-slug')?.value || '').trim();
+
+    list.forEach((job) => {
+      const row = document.createElement('div');
+      row.style.display = 'flex';
+      row.style.alignItems = 'center';
+      row.style.justifyContent = 'space-between';
+      row.style.gap = '8px';
+      row.style.padding = '6px 10px';
+      row.style.borderRadius = '8px';
+      row.style.background = 'rgba(15,23,42,0.55)';
+      row.style.border = '1px solid rgba(148,163,184,0.2)';
+      row.style.fontSize = '12px';
+
+      const left = document.createElement('div');
+      left.style.display = 'flex';
+      left.style.alignItems = 'center';
+      left.style.gap = '8px';
+      left.style.minWidth = '0';
+
+      const status = String(job.status || 'QUEUED').toUpperCase();
+      const colors = getBuildBadgeStyle(status);
+      const badge = document.createElement('span');
+      badge.textContent = status;
+      badge.style.padding = '2px 7px';
+      badge.style.borderRadius = '999px';
+      badge.style.fontSize = '10px';
+      badge.style.fontWeight = '700';
+      badge.style.background = colors.bg;
+      badge.style.border = `1px solid ${colors.border}`;
+      badge.style.color = colors.color;
+      left.appendChild(badge);
+
+      const meta = document.createElement('span');
+      const ver = job.version_name ? `v${job.version_name}` : 'v1.0.0';
+      const shortId = job.id ? String(job.id).slice(0, 8) : '';
+      meta.textContent = shortId ? `${ver} · ${shortId}` : ver;
+      meta.style.color = '#e2e8f0';
+      left.appendChild(meta);
+
+      row.appendChild(left);
+
+      if (status === 'SUCCESS') {
+        const href = job.apk_url || (slugVal ? `/app/${encodeURIComponent(slugVal)}` : '');
+        if (href) {
+          const link = document.createElement('a');
+          link.href = href;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = 'Descargar';
+          link.style.color = '#38bdf8';
+          link.style.fontWeight = '600';
+          link.style.textDecoration = 'none';
+          row.appendChild(link);
+        }
+      }
+
+      container.appendChild(row);
+    });
+  }
+
+  async function loadResellerApkBuilds() {
+    const workspace = document.getElementById('v3-reseller-workspace');
+    if (!workspace) return;
+    ensureApkBuildWidgets();
+    clearApkBuildsPoll();
+    try {
+      const data = await fetchJson('/api/reseller/v3/apk/builds');
+      const builds = Array.isArray(data) ? data : (Array.isArray(data?.builds) ? data.builds : []);
+      renderApkBuildsStatus(builds);
+      const hasActive = builds.some((b) => {
+        const s = String(b?.status || '').toUpperCase();
+        return s === 'QUEUED' || s === 'BUILDING';
+      });
+      if (hasActive) {
+        apkBuildsPollTimer = setTimeout(() => {
+          loadResellerApkBuilds();
+        }, 20000);
+      }
+    } catch {
+      // Silencioso si el endpoint aún no responde
+    }
+  }
+
+  async function saveResellerBrandPayload() {
+    const theme = readThemeFromForm();
+    const payload = {
+      mode: document.getElementById('v3-service-mode')?.value || 'vip_only',
+      slug: document.getElementById('v3-brand-slug')?.value.trim() || null,
+      app_name: theme.app_name,
+      package_name: document.getElementById('v3-brand-package-name')?.value.trim() || '',
+      countries: parseCsvList('v3-brand-countries'),
+      methods: parseCsvList('v3-brand-methods'),
+      banner_html: document.getElementById('v3-banner-html-input')?.value || '',
+      ui_theme: theme,
+      in_app_notice: {
+        enabled: Boolean(document.getElementById('v3-notice-enabled')?.checked),
+        title: document.getElementById('v3-notice-title')?.value.trim() || '',
+        body: document.getElementById('v3-notice-body')?.value.trim() || '',
+        cta_label: document.getElementById('v3-notice-cta-label')?.value.trim() || '',
+        cta_url: document.getElementById('v3-notice-cta-url')?.value.trim() || ''
+      }
+    };
+    if (state.logoBase64) payload.logo_base64 = state.logoBase64;
+    return fetchJson('/api/reseller/v3/brand', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+  }
+
   async function loadResellerBrand() {
     const workspace = document.getElementById('v3-reseller-workspace');
     if (!workspace) return;
@@ -1773,6 +1967,8 @@
 
       updateCnameGuide();
       renderThemeStudioPreview();
+      ensureApkBuildWidgets();
+      loadResellerApkBuilds();
     } catch {
       renderThemeStudioPreview();
     }
@@ -1850,30 +2046,8 @@
     if (saveBtn && !saveBtn.dataset.v3Bound) {
       saveBtn.dataset.v3Bound = '1';
       saveBtn.addEventListener('click', async () => {
-        const theme = readThemeFromForm();
-        const payload = {
-          mode: document.getElementById('v3-service-mode')?.value || 'vip_only',
-          slug: document.getElementById('v3-brand-slug')?.value.trim() || null,
-          app_name: theme.app_name,
-          package_name: document.getElementById('v3-brand-package-name')?.value.trim() || '',
-          countries: parseCsvList('v3-brand-countries'),
-          methods: parseCsvList('v3-brand-methods'),
-          banner_html: document.getElementById('v3-banner-html-input')?.value || '',
-          ui_theme: theme,
-          in_app_notice: {
-            enabled: Boolean(document.getElementById('v3-notice-enabled')?.checked),
-            title: document.getElementById('v3-notice-title')?.value.trim() || '',
-            body: document.getElementById('v3-notice-body')?.value.trim() || '',
-            cta_label: document.getElementById('v3-notice-cta-label')?.value.trim() || '',
-            cta_url: document.getElementById('v3-notice-cta-url')?.value.trim() || ''
-          }
-        };
-        if (state.logoBase64) payload.logo_base64 = state.logoBase64;
         try {
-          const res = await fetchJson('/api/reseller/v3/brand', {
-            method: 'PUT',
-            body: JSON.stringify(payload)
-          });
+          const res = await saveResellerBrandPayload();
           showToast(`Marca blanca guardada. Versiones para deshacer: ${res.rollback_available ?? 0}.`, 'success');
         } catch (err) {
           showToast(err.message || 'Error al guardar marca blanca.', 'error');
@@ -1898,10 +2072,16 @@
     const compileBtn = document.getElementById('v3-compile-apk-btn');
     if (compileBtn && !compileBtn.dataset.v3Bound) {
       compileBtn.dataset.v3Bound = '1';
+      ensureApkBuildWidgets();
       compileBtn.addEventListener('click', async () => {
         compileBtn.disabled = true;
         try {
-          const body = { version_name: '1.0.0' };
+          if (saveBtn && !saveBtn.disabled) {
+            await saveResellerBrandPayload();
+          }
+          const versionInput = document.getElementById('v3-apk-version-name');
+          const versionName = (versionInput?.value || '').trim() || '1.0.0';
+          const body = { version_name: versionName };
           if (state.logoBase64) body.logo_base64 = state.logoBase64;
           const res = await fetchJson('/api/reseller/v3/apk/build', {
             method: 'POST',
