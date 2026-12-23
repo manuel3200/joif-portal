@@ -1443,12 +1443,14 @@ function mountV3Routes({
 
       const incomingLogo = req.body?.logo_base64 !== undefined ? req.body.logo_base64 : req.body?.logo_png_base64;
       let logoPngBase64 = brand.logo_png_base64 || null;
+      let hasNewLogo = false;
       if (incomingLogo !== undefined && incomingLogo !== null && incomingLogo !== '') {
         const logoResult = await sanitizeLogoToPng512(incomingLogo);
         if (!logoResult.ok) {
           return res.status(400).json({ error: logoResult.error });
         }
         logoPngBase64 = logoResult.base64;
+        hasNewLogo = true;
       }
 
       const ghToken = String(process.env.GITHUB_TOKEN || '').trim();
@@ -1537,6 +1539,17 @@ function mountV3Routes({
         logoUrl = '';
       }
 
+      if (hasNewLogo && logoPngBase64) {
+        await db.query(
+          'UPDATE reseller_brand_configs SET logo_png_base64 = ?, updated_at_ms = ? WHERE auspex_reseller_id = ?',
+          [logoPngBase64, now, resellerId]
+        );
+      }
+
+      if (logoPngBase64 && !logoUrl) {
+        logoUrl = `${portalPublicUrl}/api/public/v3/brand/${encodeURIComponent(resellerId)}/logo.png`;
+      }
+
       const dispatchPayload = {
         ref: ghRef,
         inputs: {
@@ -1549,7 +1562,7 @@ function mountV3Routes({
           worker_url: String(workerUrl),
           portal_callback_url: String(portalCallbackUrl),
           logo_url: String(logoUrl || ''),
-          logo_base64: (logoPngBase64 && logoPngBase64.length <= 45000) ? String(logoPngBase64) : ''
+          logo_base64: (!logoUrl && logoPngBase64 && logoPngBase64.length <= 45000) ? String(logoPngBase64) : ''
         }
       };
 
@@ -1709,6 +1722,35 @@ function mountV3Routes({
       res.send([header, ...lines].join('\n'));
     } catch {
       res.status(500).json({ error: 'Error al exportar extracto.', code: 'ERR-CSV-01' });
+    }
+  });
+
+  // --- Logo público PNG de marca blanca (para descarga por GitHub Actions / clientes) ---
+  app.get('/api/public/v3/brand/:resellerId/logo.png', publicReadLimiter, async (req, res) => {
+    try {
+      const resellerId = String(req.params.resellerId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{3,48}$/.test(resellerId)) {
+        return res.status(404).end();
+      }
+      const row = await db.query(
+        'SELECT logo_png_base64 FROM reseller_brand_configs WHERE auspex_reseller_id = ?',
+        [resellerId]
+      );
+      const rawLogo = row.rows && row.rows[0] ? row.rows[0].logo_png_base64 : null;
+      if (!rawLogo || typeof rawLogo !== 'string' || !rawLogo.trim()) {
+        return res.status(404).end();
+      }
+      const cleaned = rawLogo.trim().replace(/^data:image\/png;base64,/i, '');
+      const buf = Buffer.from(cleaned, 'base64');
+      if (!buf.length) {
+        return res.status(404).end();
+      }
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.status(200).send(buf);
+    } catch (err) {
+      return sendV3Error(res, 500, 'Error al obtener logo.', err);
     }
   });
 

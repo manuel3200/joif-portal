@@ -543,8 +543,7 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
       assert.equal(inputs1.worker_url, workerUrl);
       assert.equal(inputs1.portal_callback_url, `https://panel.joif.net/api/internal/v3/apk-builds/${buildRes.body.job_id}/status`);
       assert.equal(inputs1.logo_url, 'https://cdn.joif.net/ctrvpn-logo.png');
-      assert.equal(typeof inputs1.logo_base64, 'string');
-      assert.ok(inputs1.logo_base64.length > 0 && inputs1.logo_base64.length <= 45000);
+      assert.equal(inputs1.logo_base64, '');
 
       // Verificar keystore PKCS12 cifrado AES-256-GCM en BD
       const brandRow = await bundle2.database.query('SELECT keystore_enc, logo_png_base64 FROM reseller_brand_configs WHERE auspex_reseller_id = ?', ['res_ctr_1']);
@@ -1044,5 +1043,31 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
       await new Promise((r) => srv5.close(r));
       try { fs.rmSync(tmp5, { recursive: true, force: true }); } catch {}
     }
+  });
+
+  it('GET /api/public/v3/brand/:resellerId/logo.png sirve PNG público con headers seguros', async () => {
+    const pngBuf = await sharp({
+      create: { width: 16, height: 16, channels: 4, background: { r: 16, g: 185, b: 129, alpha: 1 } }
+    }).png().toBuffer();
+    const logoB64 = `data:image/png;base64,${pngBuf.toString('base64')}`;
+    await dbRef.query(
+      `INSERT OR REPLACE INTO reseller_brand_configs (auspex_reseller_id, app_name, package_name, logo_png_base64, updated_at_ms)
+       VALUES (?, 'LogoTest', 'com.test.logoapp', ?, ?)`,
+      ['res_logo_pub1', logoB64, Date.now()]
+    );
+
+    const res = await fetch(`${baseUrl}/api/public/v3/brand/res_logo_pub1/logo.png`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'image/png');
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=300');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    const bodyBuf = Buffer.from(await res.arrayBuffer());
+    assert.deepEqual(bodyBuf.subarray(0, 4), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    const missing = await fetch(`${baseUrl}/api/public/v3/brand/res_no_existe/logo.png`);
+    assert.equal(missing.status, 404);
+
+    const invalid = await fetch(`${baseUrl}/api/public/v3/brand/a/logo.png`);
+    assert.equal(invalid.status, 404);
   });
 });
