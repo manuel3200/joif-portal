@@ -1276,19 +1276,21 @@ function renderAuspexOverview(data) {
     const freeOnline = Number(cap.free_online_now ?? 0);
     const totalGlobalBytes = Number(cap.total_global_bytes ?? data.total_global_bytes ?? 0);
 
-    // Estado Clúster (Primario / Standby + leader_epoch)
+    // Estado Clúster (Primario / Standby + instancia + leader_epoch)
     const targetBadge = document.getElementById('auspexClusterTargetBadge');
-    const isStandby = Boolean(data.auspex_failover) || String(data.auspex_target || '').toLowerCase().includes('standby') || String(data.auspex_target || '').toLowerCase().includes('stb');
+    const isStandby = Boolean(data.auspex_failover) || String(data.auspex_target || '').toLowerCase().includes('standby') || String(data.auspex_target || '').toLowerCase().includes('stb') || String(data.cluster?.ha_role || '').toLowerCase() === 'standby';
+    const instanceName = data.auspex_instance || data.cluster?.instance_id || '';
     if (targetBadge) {
+        const targetDetail = instanceName || data.auspex_target || (isStandby ? 'failover' : 'primary');
         targetBadge.textContent = isStandby
-            ? `STANDBY (${data.auspex_target || 'failover'})`
-            : `PRIMARIO (${data.auspex_target || 'primary'})`;
+            ? `STANDBY (${targetDetail})`
+            : `PRIMARIO (${targetDetail})`;
         targetBadge.className = isStandby
             ? 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35'
             : 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35';
     }
 
-    const epochVal = data.leader_epoch ?? data.cluster?.leader_epoch ?? '--';
+    const epochVal = data.auspex_leader_epoch ?? data.leader_epoch ?? data.cluster?.leader_epoch ?? '--';
     const epochBadge = document.getElementById('auspexLeaderEpochBadge');
     if (epochBadge) epochBadge.textContent = `Epoch: ${epochVal}`;
 
@@ -1353,6 +1355,343 @@ function renderAuspexOverview(data) {
     document.getElementById('metricFreeActive').textContent = freeActive.toLocaleString();
     document.getElementById('metricOnlineNow').textContent = `${vipOnline.toLocaleString()} / ${freeOnline.toLocaleString()}`;
     document.getElementById('metricGlobalGb').textContent = formatBytesToGB(totalGlobalBytes);
+
+    // Consulta paralela y no bloqueante de salud HA en ambos nodos OCI
+    loadAuspexHaHealth();
+}
+
+let auspexHaHealthReqSeq = 0;
+
+async function loadAuspexHaHealth() {
+    const reqId = ++auspexHaHealthReqSeq;
+    try {
+        const { ok, status, data } = await auspexFetch('/api/admin/auspex/ha-health');
+        if (reqId !== auspexHaHealthReqSeq) return;
+        if (status === 404 || !ok || !data || (!data.primary && !data.standby)) {
+            return;
+        }
+        renderAuspexHaHealth(data);
+    } catch {
+        // Silencioso: no bloquear ni ensuciar el dashboard si el endpoint aún no responde
+    }
+}
+
+function createHaMetricCell(label, value, valueClass = 'text-slate-100') {
+    const cell = document.createElement('div');
+    cell.className = 'rounded-lg bg-slate-950/60 border border-slate-800/80 px-2.5 py-2 min-w-0';
+
+    const labelEl = document.createElement('span');
+    labelEl.className = 'text-[10px] font-bold uppercase tracking-wider text-slate-500 block';
+    labelEl.textContent = label;
+
+    const valueEl = document.createElement('span');
+    valueEl.className = `text-xs font-mono font-bold block mt-0.5 truncate ${valueClass}`;
+    valueEl.textContent = value;
+
+    cell.append(labelEl, valueEl);
+    return cell;
+}
+
+function buildAuspexHaNodeCard(node, defaults, isSplitBrain) {
+    const configured = !node || node.configured !== false;
+    const isOk = Boolean(configured && node && node.ok);
+    const nodeData = node?.data || {};
+    const instanceId = String(nodeData.instance_id || defaults.instanceId);
+    const fencedEpoch = Number(nodeData.fenced_by_epoch || 0);
+    const isFenced = isOk && fencedEpoch > 0;
+    const isLeader = isOk && nodeData.is_leader === true;
+
+    let roleLabel = 'SEGUIDOR';
+    let badgeClass = 'px-2 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 bg-cyan-500/15 text-cyan-300 border-cyan-500/30';
+    let dotClass = 'w-2 h-2 rounded-full bg-sky-400 shrink-0';
+    let cardBorderClass = 'border-slate-800';
+
+    if (!configured) {
+        roleLabel = 'NO CONFIG.';
+        badgeClass = 'px-2 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 bg-slate-800 text-slate-400 border-slate-700';
+        dotClass = 'w-2 h-2 rounded-full bg-slate-800 border border-slate-700 shrink-0';
+    } else if (!isOk) {
+        roleLabel = 'CAÍDO';
+        badgeClass = 'px-2 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 bg-rose-500/20 text-rose-300 border-rose-500/40';
+        dotClass = 'w-2 h-2 rounded-full bg-rose-500 pulse-dot shrink-0';
+        cardBorderClass = 'border-rose-500/30';
+    } else if (isSplitBrain && isLeader) {
+        roleLabel = 'LÍDER ACTIVO';
+        badgeClass = 'px-2 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 bg-rose-500/20 text-rose-300 border-rose-500/40';
+        dotClass = 'w-2 h-2 rounded-full bg-rose-500 pulse-dot shrink-0';
+        cardBorderClass = 'border-rose-500/40';
+    } else if (isFenced) {
+        roleLabel = 'FENCED';
+        badgeClass = 'px-2 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 bg-amber-500/20 text-amber-300 border-amber-500/40';
+        dotClass = 'w-2 h-2 rounded-full bg-amber-400 pulse-dot shrink-0';
+        cardBorderClass = 'border-amber-500/35';
+    } else if (isLeader) {
+        roleLabel = 'LÍDER ACTIVO';
+        const isStandbyLeader = defaults.roleKey === 'standby';
+        badgeClass = isStandbyLeader
+            ? 'px-2 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 bg-amber-500/20 text-amber-300 border-amber-500/40'
+            : 'px-2 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
+        dotClass = isStandbyLeader
+            ? 'w-2 h-2 rounded-full bg-amber-400 pulse-dot shrink-0'
+            : 'w-2 h-2 rounded-full bg-emerald-400 pulse-dot shrink-0';
+        cardBorderClass = isStandbyLeader ? 'border-amber-500/35' : 'border-emerald-500/30';
+    }
+
+    const card = document.createElement('article');
+    card.className = `card-glass rounded-2xl p-4 border ${cardBorderClass} space-y-3 min-w-0`;
+
+    const header = document.createElement('div');
+    header.className = 'flex items-start justify-between gap-2';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'flex items-center gap-2.5 min-w-0';
+
+    const iconBox = document.createElement('div');
+    iconBox.className = 'w-8 h-8 rounded-xl bg-slate-900 border border-slate-700/80 flex items-center justify-center text-slate-300 shrink-0';
+    const icon = document.createElement('i');
+    icon.className = defaults.iconClass;
+    iconBox.appendChild(icon);
+
+    const textWrap = document.createElement('div');
+    textWrap.className = 'min-w-0';
+
+    const nameRow = document.createElement('div');
+    nameRow.className = 'flex items-center gap-2 min-w-0';
+    const dot = document.createElement('span');
+    dot.className = dotClass;
+    const nameEl = document.createElement('span');
+    nameEl.className = 'text-xs font-extrabold font-mono text-white truncate';
+    nameEl.textContent = instanceId;
+    nameRow.append(dot, nameEl);
+
+    const subEl = document.createElement('span');
+    subEl.className = 'text-[11px] text-slate-400 block truncate';
+    subEl.textContent = defaults.hostLabel;
+
+    textWrap.append(nameRow, subEl);
+    titleWrap.append(iconBox, textWrap);
+
+    const roleBadge = document.createElement('span');
+    roleBadge.className = badgeClass;
+    roleBadge.textContent = roleLabel;
+
+    header.append(titleWrap, roleBadge);
+
+    const metricsGrid = document.createElement('div');
+    metricsGrid.className = 'grid grid-cols-3 gap-2';
+
+    const epochText = isOk && nodeData.leader_epoch !== undefined && nodeData.leader_epoch !== null
+        ? String(nodeData.leader_epoch)
+        : '--';
+    const usersText = isOk && nodeData.cached_users !== undefined && nodeData.cached_users !== null
+        ? String(Number(nodeData.cached_users).toLocaleString())
+        : '--';
+    const modeText = !isOk
+        ? '--'
+        : nodeData.auto_failover === true
+            ? 'Auto'
+            : nodeData.auto_failover === false
+                ? 'Manual'
+                : '--';
+
+    metricsGrid.append(
+        createHaMetricCell('Epoch', epochText, isOk ? 'text-cyan-300' : 'text-slate-500'),
+        createHaMetricCell('Usuarios', usersText, isOk ? 'text-slate-100' : 'text-slate-500'),
+        createHaMetricCell('Modo', modeText, modeText === 'Auto' ? 'text-emerald-300' : modeText === 'Manual' ? 'text-amber-300' : 'text-slate-500')
+    );
+
+    card.append(header, metricsGrid);
+
+    let footerText = '';
+    let footerClass = 'text-[11px] text-slate-400 pt-2 border-t border-slate-800/80 break-words';
+    if (!configured) {
+        footerText = 'Endpoint no configurado en este portal.';
+    } else if (!isOk) {
+        footerText = node?.error ? `Error: ${String(node.error)}` : 'Sin respuesta al health check.';
+        footerClass = 'text-[11px] text-rose-300 pt-2 border-t border-slate-800/80 break-words';
+    } else if (isFenced) {
+        footerText = `Cercado por Epoch ${fencedEpoch}.`;
+        footerClass = 'text-[11px] text-amber-300 pt-2 border-t border-slate-800/80 break-words';
+    } else if (Number(nodeData.last_backup_at_ms || 0) > 0) {
+        footerText = `Último backup: ${new Date(Number(nodeData.last_backup_at_ms)).toLocaleString()}`;
+    }
+
+    if (footerText) {
+        const footer = document.createElement('p');
+        footer.className = footerClass;
+        footer.textContent = footerText;
+        card.appendChild(footer);
+    }
+
+    return card;
+}
+
+function renderAuspexHaHealth(haHealth) {
+    const banner = document.getElementById('auspexHaAlertBanner');
+    const iconWrap = document.getElementById('auspexHaAlertIconWrap');
+    const icon = document.getElementById('auspexHaAlertIcon');
+    const titleEl = document.getElementById('auspexHaAlertTitle');
+    const msgEl = document.getElementById('auspexHaAlertMsg');
+    const detailsEl = document.getElementById('auspexHaAlertDetails');
+    const retryBtn = document.getElementById('auspexHaAlertRetryBtn');
+    const grid = document.getElementById('auspexHaNodesGrid');
+
+    const primary = haHealth.primary || null;
+    const standby = haHealth.standby || null;
+    const primaryConfigured = !primary || primary.configured !== false;
+    const standbyConfigured = !standby || standby.configured !== false;
+    const primaryOk = Boolean(primaryConfigured && primary && primary.ok);
+    const standbyOk = Boolean(standbyConfigured && standby && standby.ok);
+    const primaryId = String(primary?.data?.instance_id || 'auspex-local-pri');
+    const standbyId = String(standby?.data?.instance_id || 'auspex-usa-stb');
+    const primaryFencedEpoch = Number(primary?.data?.fenced_by_epoch || 0);
+    const standbyFencedEpoch = Number(standby?.data?.fenced_by_epoch || 0);
+    const isSplitBrain = haHealth.split_brain_risk === true;
+    const standbyIsLeader = standby?.data?.is_leader === true;
+    const primaryNotLeader = primaryOk && primary?.data?.is_leader === false;
+    const hasDegradedNode = (primaryConfigured && primary && !primary.ok) || (standbyConfigured && standby && !standby.ok);
+
+    const alerts = [];
+
+    if (isSplitBrain) {
+        alerts.push({
+            severity: 'critical',
+            title: '¡ALERTA SPLIT-BRAIN!',
+            message: `Ambos nodos OCI (${primaryId} y ${standbyId}) se reportan como Líder activo simultáneamente. NO realices cambios ni redeploys en Portainer y ejecuta /ha_status en el bot de Telegram de inmediato.`
+        });
+    }
+
+    if (standbyIsLeader) {
+        alerts.push({
+            severity: 'warning',
+            title: `Clúster en Standby (${standbyId})`,
+            message: `Clúster en Standby (${standbyId}). NO redeployes contenedores en Portainer sin ejecutar antes /ha_status y /ha_failback en el bot de Telegram.`
+        });
+    }
+
+    if (primaryFencedEpoch > 0) {
+        alerts.push({
+            severity: 'warning',
+            title: `Nodo primario cercado (FENCED · Epoch ${primaryFencedEpoch})`,
+            message: `El nodo primario (${primaryId}) está en estado FENCED por Epoch ${primaryFencedEpoch}. Verifica /ha_status en el bot de Telegram antes de operar.`
+        });
+    } else if (primaryNotLeader) {
+        alerts.push({
+            severity: 'warning',
+            title: `Nodo primario sin liderazgo (${primaryId})`,
+            message: `El nodo primario (${primaryId}) responde pero no es Líder activo. Revisa el estado del clúster con /ha_status en Telegram.`
+        });
+    }
+
+    if (standbyFencedEpoch > 0) {
+        alerts.push({
+            severity: 'warning',
+            title: `Nodo standby cercado (FENCED · Epoch ${standbyFencedEpoch})`,
+            message: `El nodo standby (${standbyId}) está en estado FENCED por Epoch ${standbyFencedEpoch}. Verifica /ha_status en el bot de Telegram antes de operar.`
+        });
+    }
+
+    if (hasDegradedNode) {
+        const downNodes = [];
+        if (primaryConfigured && primary && !primary.ok) {
+            const errSuffix = primary.error ? ` (${String(primary.error)})` : '';
+            downNodes.push(`${primaryId}${errSuffix}`);
+        }
+        if (standbyConfigured && standby && !standby.ok) {
+            const errSuffix = standby.error ? ` (${String(standby.error)})` : '';
+            downNodes.push(`${standbyId}${errSuffix}`);
+        }
+        alerts.push({
+            severity: 'warning',
+            title: downNodes.length > 1 ? 'Nodos OCI sin respuesta' : 'Un nodo OCI no responde',
+            message: `No se pudo verificar el estado de: ${downNodes.join(' · ')}. Revisa conectividad y /ha_status en el bot de Telegram.`
+        });
+    }
+
+    if (banner && titleEl && msgEl) {
+        if (alerts.length === 0) {
+            banner.classList.add('hidden');
+            if (detailsEl) {
+                detailsEl.replaceChildren();
+                detailsEl.classList.add('hidden');
+            }
+        } else {
+            const primaryAlert = alerts[0];
+            const isCritical = primaryAlert.severity === 'critical';
+
+            banner.className = isCritical
+                ? 'rounded-2xl p-4 border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3'
+                : 'rounded-2xl p-4 border border-amber-500/40 bg-amber-500/10 text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3';
+
+            if (iconWrap) {
+                iconWrap.className = isCritical
+                    ? 'w-9 h-9 rounded-xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center text-rose-300 shrink-0'
+                    : 'w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/35 flex items-center justify-center text-amber-300 shrink-0';
+            }
+            if (icon) {
+                icon.className = isCritical
+                    ? 'fa-solid fa-radiation text-sm'
+                    : 'fa-solid fa-triangle-exclamation text-sm';
+            }
+            titleEl.className = isCritical
+                ? 'text-sm font-extrabold text-rose-300'
+                : 'text-sm font-extrabold text-amber-300';
+            titleEl.textContent = primaryAlert.title;
+
+            msgEl.className = isCritical
+                ? 'text-rose-200/90 leading-relaxed break-words'
+                : 'text-amber-200/80 leading-relaxed break-words';
+            msgEl.textContent = primaryAlert.message;
+
+            if (retryBtn) {
+                retryBtn.className = isCritical
+                    ? 'px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-bold text-xs transition shrink-0 flex items-center justify-center gap-1.5'
+                    : 'px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-bold text-xs transition shrink-0 flex items-center justify-center gap-1.5';
+            }
+
+            if (detailsEl) {
+                detailsEl.replaceChildren();
+                if (alerts.length > 1) {
+                    detailsEl.className = isCritical
+                        ? 'space-y-1 pt-1 text-[11px] text-rose-200/90'
+                        : 'space-y-1 pt-1 text-[11px] text-amber-200/80';
+                    alerts.slice(1).forEach((extra) => {
+                        const li = document.createElement('li');
+                        li.className = 'break-words';
+                        li.textContent = `• ${extra.title}: ${extra.message}`;
+                        detailsEl.appendChild(li);
+                    });
+                } else {
+                    detailsEl.classList.add('hidden');
+                }
+            }
+        }
+    }
+
+    if (grid) {
+        const primaryCard = buildAuspexHaNodeCard(
+            primary,
+            {
+                roleKey: 'primary',
+                instanceId: 'auspex-local-pri',
+                hostLabel: 'OCI Portainer Server',
+                iconClass: 'fa-solid fa-server text-xs text-emerald-400'
+            },
+            isSplitBrain
+        );
+        const standbyCard = buildAuspexHaNodeCard(
+            standby,
+            {
+                roleKey: 'standby',
+                instanceId: 'auspex-usa-stb',
+                hostLabel: 'OCI NODO-BETA-USA',
+                iconClass: 'fa-solid fa-shield-halved text-xs text-cyan-400'
+            },
+            isSplitBrain
+        );
+        grid.replaceChildren(primaryCard, standbyCard);
+        grid.classList.remove('hidden');
+    }
 }
 
 async function triggerAuspexBackup() {

@@ -355,6 +355,27 @@
                         </div>
                     </div>
 
+                    <!-- Banner de Alerta Alta Disponibilidad (HA) -->
+                    <div id="auspexHaAlertBanner" role="alert" aria-live="assertive" class="hidden rounded-2xl p-4 border border-amber-500/40 bg-amber-500/10 text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="flex items-start gap-3 min-w-0">
+                            <div id="auspexHaAlertIconWrap" class="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/35 flex items-center justify-center text-amber-300 shrink-0">
+                                <i id="auspexHaAlertIcon" class="fa-solid fa-triangle-exclamation text-sm"></i>
+                            </div>
+                            <div class="min-w-0 space-y-1">
+                                <p id="auspexHaAlertTitle" class="text-sm font-extrabold text-amber-300">Aviso de Alta Disponibilidad</p>
+                                <p id="auspexHaAlertMsg" class="text-amber-200/80 leading-relaxed break-words"></p>
+                                <ul id="auspexHaAlertDetails" class="hidden space-y-1 pt-1 text-[11px] text-amber-200/80"></ul>
+                            </div>
+                        </div>
+                        <button data-click="loadAuspexOverview" id="auspexHaAlertRetryBtn" class="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-bold text-xs transition shrink-0 flex items-center justify-center gap-1.5">
+                            <i class="fa-solid fa-rotate-right"></i>
+                            <span>Reverificar HA</span>
+                        </button>
+                    </div>
+
+                    <!-- Tarjetas Compactas de Nodos OCI (HA) -->
+                    <div id="auspexHaNodesGrid" class="hidden grid grid-cols-1 md:grid-cols-2 gap-3" aria-label="Estado de nodos Auspex OCI"></div>
+
                     <!-- Tarjeta Destacada: Semáforo de Capacidad Comercial -->
                     <div id="trafficLightCard" class="card-glass rounded-2xl p-6 border border-slate-800 transition-all duration-300">
                         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-6">

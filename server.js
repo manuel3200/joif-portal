@@ -2874,6 +2874,9 @@ function createApp(options = {}) {
   // RUTAS ADMIN CONECTADAS A AUSPEX-SYNC
   // ==========================================
 
+  const formatAuspexHaSuffix = (result) =>
+    `[nodo=${result?.instance_id || result?.target || 'primary'}, ep=${result?.leader_epoch ?? '?'}]${result?.failover ? ' [FAILOVER]' : ''}`;
+
   // 1. Overview con Semáforo de Capacidad Comercial
   app.get('/api/admin/auspex/overview', requireAdmin, async (req, res) => {
     try {
@@ -2891,10 +2894,22 @@ function createApp(options = {}) {
       payload.commercial_capacity = capacity;
       payload.auspex_target = result.target;
       payload.auspex_failover = result.failover;
+      payload.auspex_instance = result.instance_id || payload.cluster?.instance_id || null;
+      payload.auspex_leader_epoch = result.leader_epoch ?? payload.cluster?.leader_epoch ?? null;
 
       return res.status(200).json(payload);
     } catch (err) {
       return handleAuspexError(res, 'AUSPEX_OVERVIEW', err);
+    }
+  });
+
+  // 1b. Salud HA de ambos nodos Auspex (primario + standby)
+  app.get('/api/admin/auspex/ha-health', requireAdmin, async (req, res) => {
+    try {
+      const health = await auspexClient.getHaClusterHealth();
+      return res.status(200).json(health);
+    } catch (err) {
+      return handleAuspexError(res, 'AUSPEX_HA_HEALTH', err);
     }
   });
 
@@ -2943,7 +2958,7 @@ function createApp(options = {}) {
         ip: getClientIp(req),
         action: 'AUSPEX_SERVER_CREATED',
         resource_id: server_id.trim(),
-        summary: `Alta de VPS ${server_id.trim()} (${normalizedTier}, cap=${capNum})`,
+        summary: `Alta de VPS ${server_id.trim()} (${normalizedTier}, cap=${capNum}) ${formatAuspexHaSuffix(result)}`,
         result: result.ok ? 'OK' : 'ERROR'
       });
       return res.status(result.status).json(result.data);
@@ -2976,7 +2991,7 @@ function createApp(options = {}) {
         ip: getClientIp(req),
         action: 'AUSPEX_SERVER_DRAINED',
         resource_id: serverId,
-        summary: `Drain programado para VPS ${serverId} en ${hours}h`,
+        summary: `Drain programado para VPS ${serverId} en ${hours}h ${formatAuspexHaSuffix(result)}`,
         result: result.ok ? 'OK' : 'ERROR'
       });
       return res.status(result.status).json(result.data);
@@ -3020,7 +3035,7 @@ function createApp(options = {}) {
         ip: getClientIp(req),
         action: 'AUSPEX_SERVER_DELETED',
         resource_id: serverId,
-        summary: `Eliminación de VPS ${serverId} en Auspex`,
+        summary: `Eliminación de VPS ${serverId} en Auspex ${formatAuspexHaSuffix(result)}`,
         result: result.ok ? 'OK' : 'ERROR'
       });
       return res.status(result.status).json(result.data);
@@ -3130,7 +3145,7 @@ function createApp(options = {}) {
           ip: getClientIp(req),
           action: auditAction,
           resource_id: userId,
-          summary: summarize ? summarize(userId, payload, result) : `${auditAction} ${userId}`,
+          summary: `${summarize ? summarize(userId, payload, result) : `${auditAction} ${userId}`} ${formatAuspexHaSuffix(result)}`,
           result: result.ok ? 'OK' : 'ERROR'
         });
       }
@@ -3273,7 +3288,7 @@ function createApp(options = {}) {
         ip: getClientIp(req),
         action: 'AUSPEX_USERS_BATCH',
         resource_id: action,
-        summary: `Lote ${action} sobre ${userIds.length} usuarios (ok=${result.data?.succeeded?.length ?? 0}, fail=${result.data?.failed?.length ?? 0})`,
+        summary: `Lote ${action} sobre ${userIds.length} usuarios (ok=${result.data?.succeeded?.length ?? 0}, fail=${result.data?.failed?.length ?? 0}) ${formatAuspexHaSuffix(result)}`,
         result: result.ok ? 'OK' : 'ERROR'
       });
       return res.status(result.status).json(result.data);
@@ -3683,11 +3698,11 @@ function createApp(options = {}) {
           : (isMultiHwid
             ? (result.data?.subscription_id || cleanPayload.subscription_id || `multi-hwid(${cleanPayload.hwids.length})`)
             : cleanPayload.username),
-        summary: isVipSeat
+        summary: (isVipSeat
           ? `Alta VIP_SEAT (${seatsCount} asientos, modo=${activationMode}, días=${cleanPayload.days || 30})`
           : (isMultiHwid
             ? `Creación paquete Multi-HWID (${cleanPayload.hwids.length} dispositivos, tier=${cleanPayload.tier || 'VIP'})`
-            : `Creación usuario ${cleanPayload.username} (tier=${cleanPayload.tier || 'VIP'}, días=${cleanPayload.days || 30})`),
+            : `Creación usuario ${cleanPayload.username} (tier=${cleanPayload.tier || 'VIP'}, días=${cleanPayload.days || 30})`)) + ` ${formatAuspexHaSuffix(result)}`,
         result: result.ok ? 'OK' : 'ERROR'
       });
       return res.status(result.status).json(result.data);
@@ -3720,9 +3735,9 @@ function createApp(options = {}) {
         action: 'AUSPEX_SUBSCRIPTION_RENEW',
         resource_id: subId,
         result: result.ok ? 'OK' : 'ERROR',
-        summary: result.ok
+        summary: (result.ok
           ? `Renovada suscripción ${subId} por +${days} días`
-          : `Error renovando suscripción ${subId} (HTTP ${result.status})`
+          : `Error renovando suscripción ${subId} (HTTP ${result.status})`) + ` ${formatAuspexHaSuffix(result)}`
       });
       return res.status(result.status).json(result.data);
     } catch (err) {
@@ -3755,7 +3770,7 @@ function createApp(options = {}) {
         ip: getClientIp(req),
         action: 'AUSPEX_USER_BANNED',
         resource_id: userId,
-        summary: `Usuario ${userId} baneado en Auspex${payload.reason ? ` (${payload.reason})` : ''}`,
+        summary: `Usuario ${userId} baneado en Auspex${payload.reason ? ` (${payload.reason})` : ''} ${formatAuspexHaSuffix(result)}`,
         result: result.ok ? 'OK' : 'ERROR'
       });
       return res.status(result.status).json(result.data);
@@ -3827,7 +3842,7 @@ function createApp(options = {}) {
         ip: getClientIp(req),
         action: 'AUSPEX_USER_BINDING_RESET',
         resource_id: userId,
-        summary: `Reset de binding para usuario ${userId} (binding_version=${result.data?.binding_version ?? '-'})`,
+        summary: `Reset de binding para usuario ${userId} (binding_version=${result.data?.binding_version ?? '-'}) ${formatAuspexHaSuffix(result)}`,
         result: result.ok ? 'OK' : 'ERROR'
       });
       return res.status(result.status).json(result.data);
@@ -3915,7 +3930,7 @@ function createApp(options = {}) {
         ip: getClientIp(req),
         action: 'AUSPEX_USER_TRANSFERRED',
         resource_id: userId,
-        summary: `Transferencia de dispositivo para usuario ${userId} (binding_version=${result.data?.binding_version ?? '-'}, transfers=${result.data?.transfer_count ?? '-'}/${result.data?.max_transfers_per_cycle ?? '-'})`,
+        summary: `Transferencia de dispositivo para usuario ${userId} (binding_version=${result.data?.binding_version ?? '-'}, transfers=${result.data?.transfer_count ?? '-'}/${result.data?.max_transfers_per_cycle ?? '-'}) ${formatAuspexHaSuffix(result)}`,
         result: result.ok ? 'OK' : 'ERROR'
       });
       return res.status(result.status).json(result.data);
@@ -3996,9 +4011,9 @@ function createApp(options = {}) {
         ip: getClientIp(req),
         action: 'AUSPEX_CATALOG_PUBLISHED',
         resource_id: 'catalog',
-        summary: result.ok
+        summary: (result.ok
           ? `Sincronización manual Auspex -> api.joif.net (${result.data?.serversCount ?? 0} nodos)`
-          : `Error sincronizando Auspex -> api.joif.net (HTTP ${result.status})`,
+          : `Error sincronizando Auspex -> api.joif.net (HTTP ${result.status})`) + ` ${formatAuspexHaSuffix(result)}`,
         result: result.ok ? 'OK' : 'ERROR'
       });
       return res.status(result.status).json(result.data);

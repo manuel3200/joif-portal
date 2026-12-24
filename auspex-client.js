@@ -54,6 +54,36 @@ function createAuspexClient({
     return url.toString();
   };
 
+const SAFE_INSTANCE_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+
+  const extractHaHeaders = (res) => {
+    const rawInstance = res?.headers?.get?.('x-auspex-instance');
+    const rawRole = res?.headers?.get?.('x-auspex-role');
+    const rawLeader = res?.headers?.get?.('x-auspex-leader');
+    const rawEpoch = res?.headers?.get?.('x-auspex-epoch');
+
+    const trimmedInstance = typeof rawInstance === 'string' ? rawInstance.trim() : '';
+    const instance_id = SAFE_INSTANCE_ID_RE.test(trimmedInstance) ? trimmedInstance : null;
+    const ha_role = typeof rawRole === 'string' && rawRole.trim() ? rawRole.trim() : null;
+
+    let is_leader = null;
+    if (typeof rawLeader === 'string') {
+      const normalized = rawLeader.trim().toLowerCase();
+      if (normalized === 'true' || normalized === '1') is_leader = true;
+      else if (normalized === 'false' || normalized === '0') is_leader = false;
+    }
+
+    let leader_epoch = null;
+    if (rawEpoch !== null && rawEpoch !== undefined && String(rawEpoch).trim() !== '') {
+      const parsedEpoch = Number(rawEpoch);
+      if (Number.isFinite(parsedEpoch)) {
+        leader_epoch = parsedEpoch;
+      }
+    }
+
+    return { instance_id, ha_role, is_leader, leader_epoch };
+  };
+
   const executeSingle = async (baseUrl, method, endpointPath, { body, query, headers: extraHeaders, cancelOn503 = false, authBearer } = {}) => {
     const httpFetch = fetcher || global.fetch;
     const headers = {
@@ -72,13 +102,14 @@ function createAuspexClient({
     }
 
     const res = await httpFetch(buildUrl(baseUrl, endpointPath, query), fetchOpts);
+    const haMeta = extractHaHeaders(res);
     const FAILOVER_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]);
     if (FAILOVER_STATUSES.has(res.status) && cancelOn503) {
       await res.body?.cancel?.().catch(() => {});
-      return { status: res.status, ok: false, data: {} };
+      return { status: res.status, ok: false, data: {}, ...haMeta };
     }
     const data = await res.json().catch(() => ({}));
-    return { status: res.status, ok: res.ok, data };
+    return { status: res.status, ok: res.ok, data, ...haMeta };
   };
 
   const FAILOVER_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]);
@@ -153,9 +184,83 @@ function createAuspexClient({
     return request(method, `/api/v1/admin/users/${encodeURIComponent(safeId)}${suffix}`, options);
   };
 
+  const probeHealthNode = async (urlLabel, baseUrl) => {
+    if (!baseUrl) {
+      return {
+        node: { url_label: urlLabel, configured: false, ok: false, data: null, error: null },
+        haMeta: { instance_id: null, ha_role: null, is_leader: null, leader_epoch: null }
+      };
+    }
+    const httpFetch = fetcher || global.fetch;
+    try {
+      const res = await httpFetch(buildUrl(baseUrl, '/health'), {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(3000)
+      });
+      const haMeta = extractHaHeaders(res);
+      const data = await res.json().catch(() => null);
+      const normalizedData = data && typeof data === 'object' ? data : null;
+      if (!res.ok) {
+        return {
+          node: { url_label: urlLabel, configured: true, ok: false, data: normalizedData, error: `HTTP_${res.status}` },
+          haMeta
+        };
+      }
+      return {
+        node: { url_label: urlLabel, configured: true, ok: true, data: normalizedData || {}, error: null },
+        haMeta
+      };
+    } catch (err) {
+      const safeError = (err?.name === 'TimeoutError' || err?.name === 'AbortError')
+        ? 'TIMEOUT'
+        : 'NETWORK_ERROR';
+      return {
+        node: { url_label: urlLabel, configured: true, ok: false, data: null, error: safeError },
+        haMeta: { instance_id: null, ha_role: null, is_leader: null, leader_epoch: null }
+      };
+    }
+  };
+
+  const getHaClusterHealth = async () => {
+    const standbyTarget = cleanStandby && cleanStandby !== cleanPrimary ? cleanStandby : '';
+    const [primaryProbe, standbyProbe] = await Promise.all([
+      probeHealthNode('primary', cleanPrimary),
+      probeHealthNode('standby', standbyTarget)
+    ]);
+
+    const isNodeLeader = (probe) => {
+      if (!probe.node.ok) return false;
+      if (typeof probe.node.data?.is_leader === 'boolean') return probe.node.data.is_leader;
+      return probe.haMeta.is_leader === true;
+    };
+
+    const getNodeInstanceId = (probe) => {
+      const dataId = typeof probe.node.data?.instance_id === 'string' ? probe.node.data.instance_id.trim() : '';
+      if (SAFE_INSTANCE_ID_RE.test(dataId)) return dataId;
+      return probe.haMeta.instance_id || probe.node.url_label;
+    };
+
+    const leaders = [];
+    if (isNodeLeader(primaryProbe)) leaders.push(getNodeInstanceId(primaryProbe));
+    if (isNodeLeader(standbyProbe)) leaders.push(getNodeInstanceId(standbyProbe));
+
+    const split_brain_risk = leaders.length > 1;
+    const active_leader = leaders.length === 1 ? leaders[0] : null;
+
+    return {
+      ok: true,
+      primary: primaryProbe.node,
+      standby: standbyProbe.node,
+      split_brain_risk,
+      active_leader
+    };
+  };
+
   return {
     isConfigured,
     request,
+    getHaClusterHealth,
     getOverview: () => request('GET', '/api/v1/admin/overview'),
     createServer: (payload) => request('POST', '/api/v1/admin/servers', { body: payload }),
     drainServer: async (serverId, payload) => {
