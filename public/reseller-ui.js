@@ -12,7 +12,31 @@
     if (typeof window.showAdminToast === 'function') window.showAdminToast(msg, type);
   };
   const copySafe = (txt, msg) => {
-    if (typeof window.copyToClipboardSafe === 'function') window.copyToClipboardSafe(txt, msg);
+    if (typeof window.copyToClipboardSafe === 'function') {
+      window.copyToClipboardSafe(txt, msg);
+      return;
+    }
+    const text = String(txt ?? '');
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text)
+        .then(() => toast(msg || 'Copiado al portapapeles.', 'success'))
+        .catch(() => toast('No se pudo copiar automáticamente.', 'warning'));
+    } else {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        toast(msg || 'Copiado al portapapeles.', 'success');
+      } catch {
+        toast('No se pudo copiar automáticamente.', 'warning');
+      }
+    }
   };
   const $ = (id) => document.getElementById(id);
 
@@ -20,6 +44,7 @@
     initialized: false,
     dashboard: null,
     lastCreatedMsg: '',
+    lastCreatedCode: '',
     pendingConfirm: null
   };
 
@@ -224,7 +249,8 @@
         tbody.innerHTML = users.length === 0
           ? '<tr><td colspan="5" class="py-4 text-center text-slate-500">Aún no has creado cuentas bajo tu revendedor.</td></tr>'
           : users.map((u) => {
-            const canRefund = u.status === 'PENDING_ACTIVATION' && Number(u.created_at || 0) > 0 && (now - Number(u.created_at) <= 86400000);
+            const isPending = u.status === 'PENDING_ACTIVATION';
+            const canRefund = isPending && Number(u.created_at || 0) > 0 && (now - Number(u.created_at) <= 86400000);
             return `
               <tr class="hover:bg-slate-900/40">
                 <td class="py-2.5 pr-3 font-mono">
@@ -236,6 +262,7 @@
                 <td class="py-2.5 pr-3 font-mono text-slate-300">${esc(fmtDate(u.expires_at))}</td>
                 <td class="py-2.5 text-right space-x-1.5 whitespace-nowrap">
                   <button type="button" data-reseller-renew="${esc(u.user_id)}" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-bold text-[11px]">+30d</button>
+                  ${isPending ? `<button type="button" data-reseller-reissue="${esc(u.user_id)}" class="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 font-bold text-[11px]">Reemitir código</button>` : ''}
                   ${canRefund ? `<button type="button" data-reseller-refund="${esc(u.user_id)}" class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 font-bold text-[11px]">Reembolso &lt;24h</button>` : ''}
                 </td>
               </tr>
@@ -280,9 +307,37 @@
       if (tok) copySafe(tok, 'API Key v2 copiada al portapapeles.');
     });
 
+    function ensureCopyOnlyCodeBtn() {
+      let btn = $('btnCopyResellerCodeOnly');
+      if (!btn) {
+        const waBtn = $('btnCopyResellerWhatsappTpl');
+        if (!waBtn || !waBtn.parentElement) return null;
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'btnCopyResellerCodeOnly';
+        btn.className = 'hidden px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-amber-200 font-bold text-xs transition';
+        btn.textContent = 'Copiar solo código';
+        btn.addEventListener('click', () => {
+          if (state.lastCreatedCode) copySafe(state.lastCreatedCode, 'Código único copiado.');
+        });
+        waBtn.insertAdjacentElement('afterend', btn);
+      }
+      return btn;
+    }
+
+    function showResellerCreatedTemplate(tpl, code = '') {
+      state.lastCreatedMsg = tpl;
+      state.lastCreatedCode = code || '';
+      if ($('resellerPortalCreatedPre')) $('resellerPortalCreatedPre').textContent = tpl;
+      const copyCodeBtn = ensureCopyOnlyCodeBtn();
+      if (copyCodeBtn) copyCodeBtn.classList.toggle('hidden', !state.lastCreatedCode);
+      $('resellerPortalCreatedOnceBox')?.classList.remove('hidden');
+    }
+
     $('btnCopyResellerWhatsappTpl')?.addEventListener('click', () => {
       if (state.lastCreatedMsg) copySafe(state.lastCreatedMsg, 'Plantilla WhatsApp copiada.');
     });
+    ensureCopyOnlyCodeBtn();
 
     $('adminCreateResellerForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -339,11 +394,9 @@
         const code = data?.activation_code || '';
         const uname = data?.username || data?.user?.username || payload.username || '';
         const tpl = code
-          ? `✅ *Acceso VIP JOIF Activado*\n👤 Usuario: ${uname}\n🔑 Código único: ${code}\n⏳ Vigencia: ${payload.is_trial ? '24h Trial' : `${payload.days} días`} (${payload.max_connections} disp.)`
+          ? `✅ *Acceso VIP JOIF Activado*\n🔑 Código único:\n${code}\n⏳ Vigencia: ${payload.is_trial ? '24h Trial' : `${payload.days} días`} (empieza al activar) · ${payload.max_connections} disp.`
           : `✅ *Acceso VIP JOIF*\n👤 Usuario: ${uname}\n🔒 Password: ${payload.password}\n⏳ Vigencia: ${payload.days} días`;
-        state.lastCreatedMsg = tpl;
-        if ($('resellerPortalCreatedPre')) $('resellerPortalCreatedPre').textContent = tpl;
-        $('resellerPortalCreatedOnceBox')?.classList.remove('hidden');
+        showResellerCreatedTemplate(tpl, code);
         toast('Cuenta aprovisionada correctamente.', 'success');
         await loadResellerPortal();
       } catch (err) {
@@ -530,6 +583,33 @@
             const days = Number($('modalResellerRenewDays')?.value) || 30;
             await apiJson(`/api/reseller/users/${encodeURIComponent(uid)}/renew`, 'POST', { days });
             toast(`Asiento renovado +${days} días.`, 'success');
+            await loadResellerPortal();
+          }
+        });
+        return;
+      }
+
+      const reissueBtn = e.target.closest('[data-reseller-reissue]');
+      if (reissueBtn) {
+        const uid = reissueBtn.getAttribute('data-reseller-reissue');
+        openConfirmDialog({
+          title: 'Reemitir Código Único',
+          subtitle: uid,
+          tone: 'cyan',
+          submitLabel: 'Generar nuevo código',
+          bodyHtml: '<p class="text-slate-300">Se invalidará el código anterior y se generará un nuevo código de activación único para este asiento en <strong>PENDING_ACTIVATION</strong>.</p>',
+          onSubmit: async () => {
+            const data = await apiJson(`/api/reseller/users/${encodeURIComponent(uid)}/reissue-code`, 'POST', {});
+            const newCode = data?.activation_code || '';
+            const tpl = newCode
+              ? `✅ *Acceso VIP JOIF Activado*\n🔑 Código único:\n${newCode}\n⏳ Vigencia: empieza al activar`
+              : `Código reemitido para ${uid}`;
+            showResellerCreatedTemplate(tpl, newCode);
+            if (newCode) {
+              toast('Nuevo código único generado.', 'success');
+            } else {
+              toast('Reemisión completada.', 'info');
+            }
             await loadResellerPortal();
           }
         });

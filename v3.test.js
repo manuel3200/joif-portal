@@ -1070,4 +1070,35 @@ describe('Fase V3: FX ARS/USDT, Tiers TYRO..PRAETOR, Overrides, Cupones, Marca B
     const invalid = await fetch(`${baseUrl}/api/public/v3/brand/a/logo.png`);
     assert.equal(invalid.status, 404);
   });
+
+  it('POST /api/reseller/users/:userId/reissue-code requiere sesión, valida userId y propaga campos', async () => {
+    const unauth = await requestJson(baseUrl, 'POST', '/api/reseller/users/usr_test_1/reissue-code', {});
+    assert.equal(unauth.status, 401);
+
+    const loginRes = await requestJson(baseUrl, 'POST', '/api/auth/login', {
+      username: 'res_e2e',
+      password: 'ResellerPass123!'
+    });
+    assert.equal(loginRes.status, 200);
+    const cookies = loginRes.headers['set-cookie'] || [];
+    const resCookie = cookies.map((c) => c.split(';')[0]).join('; ');
+    const csrfC = cookies.find((c) => c.startsWith('joif_csrf='));
+    const resCsrf = csrfC ? csrfC.split(';')[0].split('=')[1] : '';
+
+    const badId = await requestJson(baseUrl, 'POST', '/api/reseller/users/!bad!/reissue-code', {}, {
+      Cookie: resCookie,
+      'X-CSRF-Token': resCsrf
+    });
+    assert.equal(badId.status, 400);
+
+    const okRes = await requestJson(baseUrl, 'POST', '/api/reseller/users/usr_test_1/reissue-code', {}, {
+      Cookie: resCookie,
+      'X-CSRF-Token': resCsrf
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.body.ok, true);
+    assert.ok('activation_code' in okRes.body);
+    assert.ok('activation_expires_at' in okRes.body);
+    assert.ok('status' in okRes.body);
+  });
 });

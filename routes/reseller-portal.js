@@ -231,6 +231,44 @@ function mountResellerPortalRoutes({ app, deps }) {
     }
   });
 
+  app.post('/api/reseller/users/:userId/reissue-code', requireSession(['master', 'reseller']), async (req, res) => {
+    try {
+      const rid = req.auth.auspex_reseller_id;
+      const { userId } = req.params;
+      if (!AUSPEX_ENTITY_ID_RE.test(userId)) {
+        return res.status(400).json({ ok: false, error: 'userId inválido.' });
+      }
+      const out = await auspexClient.request(
+        'POST',
+        `/api/v1/admin/resellers/${encodeURIComponent(rid)}/users/${encodeURIComponent(userId)}/reissue-code`,
+        { body: {} }
+      );
+      if (auditLog && typeof auditLog.record === 'function') {
+        auditLog.record({
+          actor: getAuditActor(req),
+          ip: getClientIp(req),
+          action: 'RESELLER_SEAT_CODE_REISSUED',
+          resource_id: userId,
+          result: out.ok ? 'OK' : 'ERROR',
+          summary: `Revendedor ${req.auth.username} reemitió código gratis de ${userId}`
+        });
+      }
+      if (!out.ok) {
+        return res.status(out.status || 502).json(out.data || { ok: false, error: 'No se pudo reemitir el código.' });
+      }
+      const data = out.data && typeof out.data === 'object' ? out.data : {};
+      return res.status(out.status || 200).json({
+        ...data,
+        ok: true,
+        activation_code: data.activation_code ?? null,
+        activation_expires_at: data.activation_expires_at ?? null,
+        status: data.status ?? null
+      });
+    } catch (err) {
+      return handleAuspexError(res, 'RESELLER_USER_REISSUE_CODE', err);
+    }
+  });
+
   app.post('/api/reseller/topup-requests', requireSession(['master', 'reseller']), async (req, res) => {
     try {
       const rid = req.auth.auspex_reseller_id;

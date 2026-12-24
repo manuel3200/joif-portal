@@ -1697,7 +1697,7 @@ function showOneTimeCredentialsBox({ title, summaryLines = [], seatCodes = [] })
                             <span class="block text-xs font-bold font-mono text-amber-300 select-all truncate">${escapeHtml(codeVal)}</span>
                         </div>
                         <button type="button" data-copy-code="${escapeHtml(codeVal)}" class="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-amber-200 font-bold text-[11px] shrink-0 transition">
-                            Copiar
+                            Copiar solo código
                         </button>
                     </div>
                 `;
